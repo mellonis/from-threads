@@ -84,18 +84,18 @@ describe('preprocess', () => {
     expect(explicit.data).toEqual(plain.data);
   });
 
-  it('brightness +1 lifts darkness by 0.5 (clipped at 1); −1 lowers it by 0.5 (clipped at 0)', () => {
+  it('brightness is full range (R22): +1 → all 1 inside the disc, −1 → all 0', () => {
     const up = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness: 1 });
     const down = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness: -1 });
     for (let b = 0; b < 4; b++) {
-      expect(gradAt(up.data, bandX[b])).toBeCloseTo(Math.min(1, bandDark[b] + 0.5), 6);
-      expect(gradAt(down.data, bandX[b])).toBeCloseTo(Math.max(0, bandDark[b] - 0.5), 6);
+      expect(gradAt(up.data, bandX[b])).toBe(1); // every band, 1 + brightness clamped to 1
+      expect(gradAt(down.data, bandX[b])).toBe(0); // every band, 0 + brightness clamped to 0
     }
-    // Every pixel inside the disc is lifted / lowered.
+    // The whole disc is dark at +1 and light at −1 (nothing left half-way).
     for (let i = 0; i < up.data.length; i++) {
       if (!up.mask[i]) continue;
-      expect(up.data[i]).toBeGreaterThanOrEqual(0.5 - 1e-6);
-      expect(down.data[i]).toBeLessThanOrEqual(0.5 + 1e-6);
+      expect(up.data[i]).toBe(1);
+      expect(down.data[i]).toBe(0);
     }
   });
 

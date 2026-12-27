@@ -49,13 +49,32 @@ describe('geometry', () => {
     }
   });
 
+  // A pin in map space, as buildCoverage maps it: ((v + 1) / 2) * size, clamped to 0..size-1.
+  function pinInMap(pin: number, pins: number, size: number): { x: number; y: number } {
+    const p = pinPosition(pin, pins);
+    const toMap = (v: number) => {
+      const q = ((v + 1) / 2) * size;
+      return q < 0 ? 0 : q > size - 1 ? size - 1 : q;
+    };
+    return { x: toMap(p.x), y: toMap(p.y) };
+  }
+
+  // Samples a chord takes: steps = max(ceil(dist), 1) — the upper bound of its weight sum.
+  function sampleCount(a: number, b: number, pins: number, size: number): number {
+    const p0 = pinInMap(a, pins, size);
+    const p1 = pinInMap(b, pins, size);
+    return Math.max(Math.ceil(Math.hypot(p1.x - p0.x, p1.y - p0.y)), 1);
+  }
+
   it('coverage: offsets sized right, each weight is a pixel sample count ≥ 1, pixels stay inside the board', () => {
     const cov = buildCoverage(256, 200);
     const n = pairCount(200);
     expect(cov.offsets.length).toBe(n + 1);
     expect(cov.offsets[n]).toBe(cov.pixels.length);
-    // widths stay below pairCount(200) = 19900
-    for (const k of [0, 1, 5000, 10000, n - 1]) {
+    // A spread of chords: adjacent pins, short, mid, long, diameter, wrap-around.
+    const pairs: Array<[number, number]> = [[0, 1], [0, 2], [0, 5], [0, 50], [5, 60], [30, 170], [198, 199], [0, 199], [0, 100]];
+    for (const [a, b] of pairs) {
+      const k = pairIndex(a, b, 200);
       const start = cov.offsets[k];
       const end = cov.offsets[k + 1];
       const distinct = end - start;
@@ -68,8 +87,11 @@ describe('geometry', () => {
         sum += w;
         expect(inside(cov.pixels[e], 256)).toBe(true);
       }
-      // The weights are the chord's sample count, never fewer than one per pixel.
+      // The weights are the chord's sample count: at least one per pixel, and never
+      // more than the samples the chord takes (some may fall outside the disc).
+      const samples = sampleCount(a, b, 200, 256);
       expect(sum).toBeGreaterThanOrEqual(distinct);
+      expect(sum).toBeLessThanOrEqual(samples + 1e-6);
     }
   });
 

@@ -191,6 +191,10 @@ const boardColourInput = byId<HTMLInputElement>('board-colour');
 const boardHex = byId<HTMLElement>('board-hex');
 const densityRange = byId<HTMLInputElement>('density-range');
 const densityVal = byId<HTMLElement>('density-val');
+const toneTitle = byId<HTMLElement>('tone-title');
+const brightnessLabel = byId<HTMLLabelElement>('brightness-label');
+const contrastLabel = byId<HTMLLabelElement>('contrast-label');
+const gammaLabel = byId<HTMLLabelElement>('gamma-label');
 const brightnessRange = byId<HTMLInputElement>('brightness-range');
 const brightnessVal = byId<HTMLElement>('brightness-val');
 const contrastRange = byId<HTMLInputElement>('contrast-range');
@@ -835,6 +839,7 @@ function cancelPendingSolve(): void {
 /** Debounced re-solve after a settings change that affects the solver. */
 function reschedule(): void {
   cancelPendingSolve();
+  cancelToneSolve(); // a pending tone re-solve is superseded by this one
   if (state.phase !== 'live' && !state.darkness) return;
   solveTimer = window.setTimeout(() => {
     solveTimer = undefined;
@@ -1467,7 +1472,12 @@ function applySettingsToInputs(): void {
   densityRange.setAttribute('aria-valuetext', `${settings.density}%`);
   densityVal.textContent = `${settings.density}%`;
 
-  syncToneInputs(); // R21
+  // R21: the tone group's labels and readouts come from strings.ts and settings.
+  toneTitle.textContent = T.tone;
+  brightnessLabel.textContent = T.brightness;
+  contrastLabel.textContent = T.contrast;
+  gammaLabel.textContent = T.gamma;
+  syncToneInputs();
 
   overlayToggle.checked = settings.overlay;
   overlayState.textContent = settings.overlay ? T.overlayOn : T.overlayOff;
@@ -1582,10 +1592,14 @@ function syncToneInputs(): void {
 /** After the settings beat: re-derive darkness from the last source with the new tone and re-solve. */
 function scheduleToneSolve(): void {
   if (toneTimer !== undefined) window.clearTimeout(toneTimer);
+  cancelPendingSolve(); // a pending settings re-solve is superseded by this one
   toneTimer = window.setTimeout(() => {
     toneTimer = undefined;
     if (state.phase === 'live') {
       // Live: the next frame is captured with the new tone anyway — take it now.
+      // A settings change returns to Greedy, as for the other sliders.
+      state.solver = 'greedy';
+      syncSolverRadios();
       liveStep(true);
       return;
     }

@@ -13,7 +13,8 @@ export const MAP_SIZE = 256;
 /**
  * Tone adjustments applied to the normalised darkness after the 1–99 % stretch
  * and before the blur. Defaults (0 / 1 / 1) leave the map unchanged.
- * - `brightness` −1..1: shifts darkness by `brightness * 0.5` (more ink at +).
+ * - `brightness` −1..1 (R22): shifts darkness by `brightness` — the ends are
+ *   full range: +1 makes the whole disc dark (all 1), −1 all light (all 0).
  * - `contrast` 0.5..2: scales darkness away from 0.5 (2 doubles the distance).
  * - `gamma` 0.3..3: `d ** gamma` (< 1 lifts the midtones = more ink).
  */
@@ -170,7 +171,7 @@ export function darknessFromRgba(
   fillGaps(lum, filled, size);
 
   // Stretch then invert: darkness = 1 - clamp((lum - p1) / (p99 - p1), 0, 1),
-  // then the tone: contrast/brightness around 0.5, then gamma.
+  // then the tone: contrast around 0.5 and the full-range brightness shift, then gamma.
   const brightness = tone?.brightness ?? 0;
   const contrast = tone?.contrast ?? 1;
   const gamma = tone?.gamma ?? 1;
@@ -180,7 +181,8 @@ export function darknessFromRgba(
     const t = (lum[i] - p1) / span;
     let d = 1 - (t < 0 ? 0 : t > 1 ? 1 : t);
     if (toned) {
-      d = 0.5 + (d - 0.5) * contrast + brightness * 0.5;
+      // R22: the brightness ends are full range — +1 all dark, −1 all light.
+      d = 0.5 + (d - 0.5) * contrast + brightness;
       d = d < 0 ? 0 : d > 1 ? 1 : d;
       d = d ** gamma;
     }
