@@ -1637,3 +1637,23 @@ Concretely in `main.ts`:
 4. Mockup: add a `Detail` row to the Tone group (the mockup's Tone group is in the Source panel).
 
 **Verify:** `npm run typecheck && npm test && npm run build`; in the browser a portrait with Detail at ~60% shows stronger eyes/mouth edges in the ink; default rendering unchanged.
+
+---
+
+### Task 20: Pins range derived from the board size — R24
+
+**Why (the person: "reasonable pin range calculated from board size?"):** the pin count is 12..400 whatever the board — on a 5 cm board 200 pins sit 0.8 mm apart (nails overlap), on a 1 m board 400 pins sit 7.9 mm apart (could be denser). Pin spacing around the board is `s = π · D / N`; a nail needs at least ~2 mm of rim and spacing beyond ~25 mm reads as sparse.
+
+**Rule:** with D in mm (diameter in cm × 10, or inches × 25.4):
+- `pinsMin(D) = max(12, ceil(π·D / 25))` — spacing no wider than 25 mm
+- `pinsMax(D) = min(400, floor(π·D / 2))` — spacing no tighter than 2 mm
+- the default 200 stays; if a diameter change pushes the current pin count out of range it clamps into `[pinsMin, pinsMax]`.
+Values: 5 cm → 12..78; 10 cm → 13..157; 20 cm → 26..314; 30 cm → 38..400; 50 cm → 63..400; 100 cm → 126..400; 12 in → 39..400.
+
+**Changes:**
+1. `src/units.ts`: `export function pinsRange(diameterMm: number): { min: number; max: number }` (pure, clamp to 12..400). Tests in `tests/units.test.ts` for the table above.
+2. `src/main.ts`: replace the constant `PINS_MIN/PINS_MAX` clamp with `pinsRange(displayDiameterMm)` — `displayDiameterMm = shownDiameter(...) * (unit === 'metric' ? 10 : 25.4)`. On any diameter change (or unit switch) and at init: update `#pins-range` min/max, `#pins-num` min/max, clamp `settings.pins` into the range (and the input), update the hints (`T.pinsRange(min,max)` e.g. "38–400 for 30 cm"). The solver itself still accepts any 12..400 (worker untouched).
+3. `index.html`: the Pins row shows the range hint (like the Diameter hint); slider min/max attributes updated from JS.
+4. Keep everything else: budget = round(N·2·density/100) unchanged; the pins number input clamps into range on change.
+
+**Verify:** typecheck, tests, build; browser: diameter 10 cm → pins max 157 and a 200 clamps to 157; diameter 100 cm → min 126; back to 30 cm → 38..400.
