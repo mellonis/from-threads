@@ -13,7 +13,7 @@
       <div class="brand">From Threads <span>photo string art</span></div>
       <div class="tabs" role="tablist" aria-label="Source">
         <button class="tab" role="tab" id="tab-camera" aria-controls="camera-body" aria-selected="false" tabindex="-1"><span class="ic" data-icon="camera"></span>Camera</button>
-        <button class="tab on" role="tab" id="tab-photo" aria-controls="photo-body" aria-selected="true" tabindex="0">Photo</button>
+        <button class="tab on" role="tab" id="tab-photo" aria-controls="photo-body" aria-selected="true" tabindex="0"><span class="ic" data-icon="photo"></span>Photo</button>
       </div>
     </header>
 
@@ -24,11 +24,12 @@
 
           <div id="camera-body" role="tabpanel" aria-labelledby="tab-camera" hidden>
             <div class="preview cam" id="camera-preview">
+              <video class="cam-video" id="camera-video" playsinline muted hidden></video>
+              <div class="cam-face" id="cam-face"></div>
               <div class="cam-label"><span class="rec"></span><span id="camera-label">camera off</span></div>
-              <div class="cam-face"></div>
             </div>
             <div class="row">
-              <button class="btn primary" id="btn-start-camera" disabled><span class="ic" data-icon="camera"></span>Start camera</button>
+              <button class="btn primary" id="btn-frame" disabled><span class="ic" data-icon="camera"></span>Start camera</button>
               <button class="btn" id="btn-camera-choose"><span class="ic" data-icon="photo"></span>Choose photo…</button>
             </div>
             <div class="f mirror-row">
@@ -156,10 +157,22 @@
               </div>
             </div>
           </div>
-          <div class="toolbar">
+          <div class="toolbar" id="toolbar-main">
             <button class="btn" id="btn-process" disabled><span class="ic" data-icon="player-play"></span>Show process</button>
             <span class="grow"></span>
-            <button class="btn" id="btn-save-png" disabled>Save PNG · 300 dpi</button>
+            <button class="btn" id="btn-save-png" disabled><span class="ic" data-icon="download"></span>Save PNG · 300 dpi</button>
+          </div>
+          <div class="toolbar replay" id="toolbar-replay" hidden>
+            <button class="btn" id="btn-replay-toggle"><span class="ic" data-icon="player-pause"></span>Pause</button>
+            <input type="range" id="replay-scrub" min="0" max="0" step="1" value="0" aria-label="Scrub the winding">
+            <span class="replay-text" id="replay-text">winding 0 / 0</span>
+            <span class="seg replay-speed" role="radiogroup" aria-label="Replay speed">
+              <label><input type="radio" name="replay-speed" value="1" checked><span>1×</span></label>
+              <label><input type="radio" name="replay-speed" value="4"><span>4×</span></label>
+              <label><input type="radio" name="replay-speed" value="16"><span>16×</span></label>
+              <label><input type="radio" name="replay-speed" value="instant"><span>instant</span></label>
+            </span>
+            <button class="btn" id="btn-replay-done"><span class="ic" data-icon="check"></span>Done</button>
           </div>
         </section>
 
@@ -188,6 +201,7 @@
             <div class="row">
               <button class="btn" id="btn-copy" disabled><span class="ic" data-icon="copy"></span>Copy</button>
               <button class="btn" id="btn-txt" disabled><span class="ic" data-icon="download"></span>Download .txt</button>
+              <button class="btn" id="btn-sheet-png" disabled><span class="ic" data-icon="download"></span>Sheet PNG · 300 dpi</button>
               <span class="grow"></span>
               <button class="btn" id="btn-sheet" disabled><span class="ic" data-icon="printer"></span>Print pattern sheet</button>
             </div>

@@ -463,6 +463,21 @@ input[type='range']:focus-visible {
   background: linear-gradient(160deg, #3c4a52 0%, #6b7a80 55%, #a6b0ae 100%);
 }
 
+/* The live camera stream sits over the placeholder face; mirrored when the
+   mirror checkbox is on (the captured frame is mirrored to match, R: mirror). */
+.preview.cam .cam-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000000;
+}
+
+.preview.cam .cam-video.mirror {
+  transform: scaleX(-1);
+}
+
 .preview.photo {
   background: var(--stage);
 }
@@ -657,6 +672,25 @@ progress::-moz-progress-bar {
   align-items: center;
   gap: 8px;
   padding-top: 10px;
+}
+
+/* Replay toolbar: the scrubber takes the free width, the readout and the
+   speed steps sit beside it. */
+.toolbar.replay input[type='range'] {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 110px;
+}
+
+.replay-text {
+  font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.replay-speed {
+  flex: none;
 }
 
 /* ── Outputs ───────────────────────────────────────────────────────────── */

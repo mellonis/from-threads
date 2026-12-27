@@ -2,19 +2,24 @@
  * From Threads — page wiring.
  *
  * Settings state, the solver worker client, the photo flow (file or drop →
- * darkness map → solve), live outputs and the busy state. Camera live mode,
- * replay and the exports come in the next task; the controls for them exist
- * but are not wired here.
+ * darkness map → solve), the camera's live mode (continuous generation from
+ * the stream, Use frame / Go live), the "Show process" replay and the exports
+ * (PNG at 300 dpi, pin sequence text, pattern sheet).
  */
 
 import './styles.css';
 
+import { defaultMirror, startCamera } from './camera';
+import type { CameraHandle } from './camera';
 import { ICONS } from './icons';
-import { decodeFile } from './image';
+import { captureFrame, decodeFile } from './image';
+import type { RgbaImage } from './image';
+import { withDpi } from './png';
 import { darknessFromRgba } from './preprocess';
-import { drawArtwork } from './render';
+import { drawArtwork, drawReplayFrame, exportPixelSize, replayIndex } from './render';
 import type { ArtworkSpec } from './render';
-import { sequenceLine } from './sequence';
+import { pinNumber, sequenceLine, sequenceText } from './sequence';
+import { patternSheetHtml } from './sheet';
 import { REFINE_ITERATIONS, sequenceStats, windingsBudget } from './solver';
 import type { SequenceStats } from './solver';
 import { T } from './strings';
@@ -32,6 +37,15 @@ const RESOLVE_DELAY_MS = 120;
 
 /** Progress text is refreshed at most this often (the bar itself every event). */
 const PROGRESS_TEXT_MS = 150;
+
+/** One replay pass at 1×, in seconds (render.ts' replayIndex default). */
+const REPLAY_SECONDS = 20;
+
+/** "Copied" stays on the Copy button for this long (ms). */
+const COPIED_MS = 1500;
+
+/** How long to wait for the camera's first frame before asking again (ms). */
+const LIVE_RETRY_MS = 100;
 
 type Phase = 'empty' | 'photo' | 'live' | 'frozen';
 type Tab = 'camera' | 'photo';
@@ -55,11 +69,31 @@ const state = {
   phase: 'empty' as Phase,
   tab: 'photo' as Tab,
   darkness: null as DarknessMap | null,
+  /** The chosen photo's darkness map, kept so leaving the camera can restore it. */
+  photoDarkness: null as DarknessMap | null,
   sequence: [] as number[],
   solver: 'greedy' as SolverKind,
   job: 'idle' as Job,
   photoUrl: null as string | null,
 };
+
+/** The replay clock ("Show process"): active, playing, speed (Infinity = instant), elapsed seconds. */
+const replay = {
+  active: false,
+  playing: false,
+  speed: 1,
+  elapsed: 0,
+  index: 0,
+  lastTs: 0,
+  raf: 0,
+};
+
+/** The running camera stream, if any; `cameraStarting` while the permission prompt is open. */
+let camera: CameraHandle | null = null;
+let cameraStarting = false;
+/** True while a live solve is in flight. */
+let liveBusy = false;
+let liveTimer: number | undefined;
 
 // ── DOM ────────────────────────────────────────────────────────────────────
 
@@ -80,12 +114,20 @@ const busyDone = byId<HTMLSpanElement>('busy-done');
 const busyTotal = byId<HTMLSpanElement>('busy-total');
 const liveMark = byId<HTMLSpanElement>('live-mark');
 const liveMarkText = byId<HTMLSpanElement>('live-mark-text');
+const toolbarMain = byId<HTMLDivElement>('toolbar-main');
+const toolbarReplay = byId<HTMLDivElement>('toolbar-replay');
+const btnReplayToggle = byId<HTMLButtonElement>('btn-replay-toggle');
+const btnReplayDone = byId<HTMLButtonElement>('btn-replay-done');
+const replayScrub = byId<HTMLInputElement>('replay-scrub');
+const replayText = byId<HTMLSpanElement>('replay-text');
+const replaySpeedRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="replay-speed"]'));
 
 const btnProcess = byId<HTMLButtonElement>('btn-process');
 const btnSavePng = byId<HTMLButtonElement>('btn-save-png');
 const btnCopy = byId<HTMLButtonElement>('btn-copy');
 const btnTxt = byId<HTMLButtonElement>('btn-txt');
 const btnSheet = byId<HTMLButtonElement>('btn-sheet');
+const btnSheetPng = byId<HTMLButtonElement>('btn-sheet-png');
 const btnRefine = byId<HTMLButtonElement>('btn-refine');
 const btnStop = byId<HTMLButtonElement>('btn-stop');
 
@@ -128,6 +170,11 @@ const btnChoose = byId<HTMLButtonElement>('btn-choose');
 const btnWind = byId<HTMLButtonElement>('btn-wind');
 const btnChange = byId<HTMLButtonElement>('btn-change');
 const btnCameraChoose = byId<HTMLButtonElement>('btn-camera-choose');
+const btnFrame = byId<HTMLButtonElement>('btn-frame');
+const video = byId<HTMLVideoElement>('camera-video');
+const camFace = byId<HTMLDivElement>('cam-face');
+const cameraPreview = byId<HTMLDivElement>('camera-preview');
+const cameraLabel = byId<HTMLSpanElement>('camera-label');
 const sourceError = byId<HTMLDivElement>('source-error');
 const dropHint = byId<HTMLDivElement>('drop-hint');
 
@@ -177,6 +224,15 @@ function clearError(): void {
   sourceError.hidden = true;
 }
 
+/** Replace a button's icon and label (the icon is the inline Tabler SVG from src/icons.ts, R12). */
+function setButton(btn: HTMLButtonElement, icon: string, label: string): void {
+  btn.textContent = '';
+  const slot = document.createElement('span');
+  slot.className = 'ic';
+  slot.innerHTML = ICONS[icon] ?? '';
+  btn.append(slot, document.createTextNode(label));
+}
+
 // ── Artwork ────────────────────────────────────────────────────────────────
 
 function makeSpec(sequence: number[]): ArtworkSpec {
@@ -193,8 +249,8 @@ function makeSpec(sequence: number[]): ArtworkSpec {
   };
 }
 
-/** Draw the current sequence (the bare board when empty) at the canvas' own pixel size. */
-function drawNow(): void {
+/** Size the canvas to its CSS box × devicePixelRatio and run `draw` on the board square. */
+function withStageCanvas(draw: (c: CanvasRenderingContext2D, px: number) => void): void {
   if (!ctx || canvas.hidden) return;
   const cssW = canvas.clientWidth;
   const cssH = canvas.clientHeight;
@@ -213,8 +269,22 @@ function drawNow(): void {
   ctx.clearRect(0, 0, w, h);
   ctx.save();
   ctx.translate((w - px) / 2, (h - px) / 2);
-  drawArtwork(ctx, px, makeSpec(state.sequence));
+  draw(ctx, px);
   ctx.restore();
+}
+
+/** Draw the current sequence (the bare board when empty), or the replay frame while replaying. */
+function drawNow(): void {
+  if (replay.active) {
+    drawReplay();
+    return;
+  }
+  withStageCanvas((c, px) => drawArtwork(c, px, makeSpec(state.sequence)));
+}
+
+/** One replay frame at the current replay index (drawReplayFrame hides the pin numbers). */
+function drawReplay(): void {
+  withStageCanvas((c, px) => drawReplayFrame(c, px, makeSpec(state.sequence), replay.index));
 }
 
 /** Empty-state placeholder, the canvas and the live marker. */
@@ -277,12 +347,15 @@ function refreshControls(): void {
   const has = hasChords();
   const hasPhoto = state.photoUrl !== null;
 
-  btnProcess.disabled = !has;
-  btnSavePng.disabled = !has;
+  // Replay starts from a still sequence: while live the artwork keeps changing.
+  btnProcess.disabled = !has || state.phase === 'live';
+  btnSavePng.disabled = !has || pngBusy;
   btnCopy.disabled = !has;
   btnTxt.disabled = !has;
   btnSheet.disabled = !has;
-  btnRefine.disabled = !has || state.darkness === null || state.job !== 'idle';
+  btnSheetPng.disabled = !has || pngBusy;
+  // Refine works on one captured frame, not on a stream that keeps generating.
+  btnRefine.disabled = !has || state.darkness === null || state.job !== 'idle' || state.phase === 'live';
   btnStop.hidden = state.job !== 'refine';
 
   photoPlaceholder.hidden = hasPhoto;
@@ -335,7 +408,21 @@ function applyResult(sequence: number[], solver: SolverKind): void {
   state.sequence = sequence;
   hideBusy();
   syncSolverRadios();
-  drawNow();
+  // A new sequence replaces the one being replayed: leave replay, draw the clean artwork.
+  if (replay.active) exitReplay();
+  else drawNow();
+  updateOutputs();
+}
+
+/** A live solve finished: replace the shown sequence and refresh the outputs (live marker stays). */
+function applyLiveResult(sequence: number[]): void {
+  state.job = 'idle';
+  state.solver = 'greedy';
+  state.sequence = sequence;
+  hideBusy();
+  syncSolverRadios();
+  if (replay.active) exitReplay();
+  else drawNow();
   updateOutputs();
 }
 
@@ -361,22 +448,32 @@ function cancelPendingSolve(): void {
 /** Debounced re-solve after a settings change that affects the solver. */
 function reschedule(): void {
   cancelPendingSolve();
-  if (!state.darkness) return;
+  if (state.phase !== 'live' && !state.darkness) return;
   solveTimer = window.setTimeout(() => {
     solveTimer = undefined;
-    if (!state.darkness) return;
     // A settings change returns to Greedy.
     state.solver = 'greedy';
     syncSolverRadios();
+    if (state.phase === 'live') {
+      // Live: take a fresh frame at once, superseding a solve in flight.
+      liveStep(true);
+      return;
+    }
+    if (!state.darkness) return;
     startSolve();
   }, RESOLVE_DELAY_MS);
 }
 
 function startSolve(): void {
+  if (state.phase === 'live') {
+    liveStep(true);
+    return;
+  }
   const darkness = state.darkness;
   if (!darkness) return;
   cancelPendingSolve();
   clearError();
+  liveBusy = false; // a photo/frozen solve supersedes any live solve in flight
   state.job = 'solve';
   showBusy(T.solving, windingsBudget(settings.pins, settings.density));
   refreshControls();
@@ -395,12 +492,13 @@ function startSolve(): void {
 
 function startRefine(): void {
   const darkness = state.darkness;
-  if (!darkness || !hasChords()) {
+  if (state.phase === 'live' || !darkness || !hasChords()) {
     syncSolverRadios();
     return;
   }
   cancelPendingSolve();
   clearError();
+  liveBusy = false; // refine supersedes any live solve in flight
   state.job = 'refine';
   showBusy(T.refining, REFINE_ITERATIONS);
   refreshControls();
@@ -420,6 +518,495 @@ function stopRefine(): void {
   hideBusy();
   syncSolverRadios();
   refreshControls();
+}
+
+// ── Camera live mode ───────────────────────────────────────────────────────
+//
+// The one rule: while the camera is on, generation runs continuously from the
+// stream with nothing to press. Use frame stops generation from the stream and
+// freezes the frame and its sequence — the camera keeps running and its preview
+// keeps showing the camera output; Go live resumes.
+
+/** The preview is mirrored left-right when the mirror checkbox is on (capture mirrors too). */
+function applyMirror(): void {
+  video.classList.toggle('mirror', settings.mirror);
+}
+
+/** The camera panel's button and label follow the phase: Start camera / Use frame / Go live. */
+function updateCameraUi(): void {
+  if (state.phase === 'live') setButton(btnFrame, 'player-stop', T.useFrame);
+  else if (state.phase === 'frozen') setButton(btnFrame, 'player-play', T.goLive);
+  else if (cameraStarting) setButton(btnFrame, 'camera', T.startingCamera);
+  else setButton(btnFrame, 'camera', T.startCamera);
+  btnFrame.disabled = cameraStarting;
+  btnFrame.classList.toggle('primary', state.phase !== 'frozen');
+
+  video.hidden = camera === null;
+  camFace.hidden = camera !== null;
+  cameraLabel.textContent = camera ? T.cameraLive : T.cameraOff;
+  cameraPreview.classList.toggle('frozen', state.phase === 'frozen');
+}
+
+/** Ask for the camera and start generating from its stream. */
+async function openCamera(): Promise<void> {
+  if (camera || cameraStarting) return;
+  cameraStarting = true;
+  clearError();
+  updateCameraUi();
+  try {
+    const handle = await startCamera(video);
+    cameraStarting = false;
+    camera = handle;
+    // A front camera is mirrored by default; the checkbox follows the device.
+    settings.mirror = defaultMirror(handle.facing);
+    mirrorToggle.checked = settings.mirror;
+    mirrorState.textContent = settings.mirror ? T.on : T.off;
+    applyMirror();
+    if (state.tab !== 'camera') {
+      // The Camera tab was left while the permission prompt was open.
+      stopCamera();
+      return;
+    }
+    clearError();
+    state.phase = 'live';
+    state.solver = 'greedy';
+    syncSolverRadios();
+    state.job = 'idle';
+    hideBusy();
+    updateCameraUi();
+    updateStage();
+    updateOutputs();
+    liveStep();
+  } catch {
+    cameraStarting = false;
+    camera = null;
+    // The message belongs to the Camera tab; on the photo tab the failure is silent.
+    if (state.tab === 'camera') showError(T.cameraError);
+    updateCameraUi();
+  }
+}
+
+/** Stop the stream (switching to Photo, or a photo chosen from the Camera tab). */
+function stopCamera(): void {
+  if (camera) {
+    camera.stop();
+    camera = null;
+  }
+  video.srcObject = null;
+  cancelLive();
+  updateCameraUi();
+}
+
+/** Wait for the video to deliver a frame, then try the live step again. */
+function scheduleLiveRetry(): void {
+  if (liveTimer !== undefined) return;
+  liveTimer = window.setTimeout(() => {
+    liveTimer = undefined;
+    if (state.phase === 'live') liveStep();
+  }, LIVE_RETRY_MS);
+}
+
+function cancelLive(): void {
+  liveBusy = false;
+  if (liveTimer !== undefined) {
+    window.clearTimeout(liveTimer);
+    liveTimer = undefined;
+  }
+}
+
+function tryCapture(): RgbaImage | null {
+  try {
+    return captureFrame(video, settings.mirror);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One live step: grab the current video frame, solve it, and on the answer
+ * apply the sequence and immediately take the next frame (latest frame wins;
+ * one solve at a time, unless `force` — a settings change or Go live that
+ * supersedes the solve in flight).
+ */
+function liveStep(force = false): void {
+  if (state.phase !== 'live' || !camera) return;
+  if (liveBusy && !force) return;
+  if (video.readyState < 2 || video.videoWidth < 1) {
+    scheduleLiveRetry();
+    return;
+  }
+  const img = tryCapture();
+  if (!img) {
+    scheduleLiveRetry();
+    return;
+  }
+  state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+  liveBusy = true;
+  client.solve(
+    state.darkness,
+    { pins: settings.pins, density: settings.density },
+    {
+      onResult(sequence) {
+        liveBusy = false;
+        // A solve that was in flight when Use frame was pressed becomes the frozen result.
+        if (state.phase !== 'live' && state.phase !== 'frozen') return;
+        applyLiveResult(sequence);
+        if (state.phase === 'live') liveStep();
+      },
+      onError() {
+        liveBusy = false;
+        if (state.phase === 'live') liveStep();
+      },
+    },
+  );
+}
+
+/**
+ * Use frame: stop generating from the stream and freeze the frame and its
+ * sequence. The camera keeps running and the preview keeps showing it; the
+ * stream is simply no longer an input to generation until Go live.
+ */
+function useFrame(): void {
+  if (state.phase !== 'live') return;
+  state.phase = 'frozen';
+  // A normal solve in flight is not cancelled: it may complete and be applied as the frozen result.
+  updateStage();
+  updateCameraUi();
+  refreshControls();
+}
+
+/** Go live: resume generating from the stream, discarding the frozen capture. */
+function goLive(): void {
+  if (state.phase !== 'frozen' || !camera) return;
+  state.phase = 'live';
+  updateStage();
+  updateCameraUi();
+  refreshControls();
+  liveStep(true);
+}
+
+function enterCameraTab(): void {
+  if (!camera && !cameraStarting) void openCamera();
+}
+
+/** Leaving the Camera tab stops the stream and puts the photo (or the empty state) back. */
+function leaveCameraTab(): void {
+  const wasLive = state.phase === 'live' || state.phase === 'frozen';
+  cancelLive();
+  stopCamera();
+  if (!wasLive) return;
+
+  if (state.job !== 'idle') {
+    client.cancel();
+    state.job = 'idle';
+    hideBusy();
+  }
+  state.solver = 'greedy';
+  syncSolverRadios();
+  if (state.photoDarkness) {
+    // Back to the chosen photo: its darkness map is still there, solve it again.
+    state.darkness = state.photoDarkness;
+    state.phase = 'photo';
+    state.sequence = [];
+    updateCameraUi();
+    updateStage();
+    updateOutputs();
+    drawNow();
+    startSolve();
+    return;
+  }
+  state.darkness = null;
+  state.phase = 'empty';
+  state.sequence = [];
+  updateCameraUi();
+  updateStage();
+  updateOutputs();
+  drawNow();
+}
+
+// ── Replay ("Show process") ────────────────────────────────────────────────
+
+/** Number of windings (chords) in the current sequence. */
+function replayWindings(): number {
+  return Math.max(0, state.sequence.length - 1);
+}
+
+/** The elapsed replay time (s) at which replayIndex shows `index` at `speed`. */
+function elapsedForIndex(index: number, speed: number): number {
+  const windings = replayWindings();
+  if (windings <= 0 || !Number.isFinite(speed)) return 0;
+  return (Math.min(Math.max(index, 0), windings) / windings) * REPLAY_SECONDS / speed;
+}
+
+function syncReplaySpeedRadios(): void {
+  const value = Number.isFinite(replay.speed) ? String(replay.speed) : 'instant';
+  for (const radio of replaySpeedRadios) radio.checked = radio.value === value;
+}
+
+function stopReplayLoop(): void {
+  if (replay.raf) {
+    cancelAnimationFrame(replay.raf);
+    replay.raf = 0;
+  }
+}
+
+function startReplayLoop(): void {
+  if (!replay.active || replay.raf || !replay.playing) return;
+  replay.lastTs = 0;
+  replay.raf = requestAnimationFrame(replayTick);
+}
+
+function replayTick(ts: number): void {
+  replay.raf = 0;
+  if (!replay.active || !replay.playing) return;
+  if (replay.lastTs === 0) replay.lastTs = ts;
+  replay.elapsed += Math.max(0, (ts - replay.lastTs) / 1000);
+  replay.lastTs = ts;
+
+  const windings = replayWindings();
+  let index = replayIndex(replay.elapsed, windings, replay.speed);
+  if (index >= windings) {
+    // The end: the last winding is shown and the clock stops (Play restarts from 0).
+    index = windings;
+    replay.elapsed = elapsedForIndex(windings, replay.speed);
+    replay.playing = false;
+  }
+  replay.index = index;
+  drawReplay();
+  updateReplayUi();
+  if (replay.playing) replay.raf = requestAnimationFrame(replayTick);
+}
+
+function updateReplayUi(): void {
+  const windings = replayWindings();
+  const index = Math.min(Math.max(replay.index, 0), windings);
+  replayScrub.max = String(windings);
+  replayScrub.value = String(index);
+  replayScrub.disabled = windings === 0;
+  const sequence = state.sequence;
+  if (sequence.length >= 2 && index + 1 < sequence.length) {
+    replayText.textContent = T.windingPin(index, windings, pinNumber(sequence[index]), pinNumber(sequence[index + 1]));
+  } else {
+    replayText.textContent = T.winding(index, windings);
+  }
+  setButton(btnReplayToggle, replay.playing ? 'player-pause' : 'player-play', replay.playing ? T.pause : T.play);
+}
+
+function enterReplay(): void {
+  if (!hasChords() || state.phase === 'live' || replay.active) return;
+  stopReplayLoop();
+  replay.active = true;
+  replay.playing = true;
+  replay.speed = 1;
+  replay.elapsed = 0;
+  replay.index = 0;
+  replay.lastTs = 0;
+  syncReplaySpeedRadios();
+  toolbarMain.hidden = true;
+  toolbarReplay.hidden = false;
+  updateReplayUi();
+  drawReplay();
+  startReplayLoop();
+}
+
+/** Leave replay and redraw the clean artwork (Done, Esc, or a new sequence). */
+function exitReplay(): void {
+  if (!replay.active) return;
+  replay.active = false;
+  replay.playing = false;
+  stopReplayLoop();
+  toolbarReplay.hidden = true;
+  toolbarMain.hidden = false;
+  drawNow();
+}
+
+function toggleReplayPlay(): void {
+  if (!replay.active) return;
+  if (replay.playing) {
+    replay.playing = false;
+    stopReplayLoop();
+    updateReplayUi();
+    return;
+  }
+  if (replay.index >= replayWindings()) {
+    replay.index = 0;
+    replay.elapsed = 0;
+  }
+  replay.playing = true;
+  updateReplayUi();
+  drawReplay();
+  startReplayLoop();
+}
+
+/** The speed steps: 1×, 4×, 16× and instant (Infinity = show the final artwork). */
+function setReplaySpeed(value: string): void {
+  if (!replay.active) return;
+  if (value === 'instant') {
+    replay.speed = Infinity;
+    replay.index = replayWindings();
+    replay.playing = false;
+    stopReplayLoop();
+  } else {
+    const speed = Number(value);
+    replay.speed = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    // Keep the winding on screen where it is while the clock speeds up or slows down.
+    replay.elapsed = elapsedForIndex(replay.index, replay.speed);
+    replay.lastTs = 0;
+  }
+  updateReplayUi();
+  drawReplay();
+  if (replay.playing) startReplayLoop();
+}
+
+/** Dragging the scrubber puts the clock where the shown winding equals the dragged value. */
+function scrubReplay(): void {
+  if (!replay.active) return;
+  const windings = replayWindings();
+  const target = Math.min(windings, Math.max(0, Math.round(Number(replayScrub.value))));
+  if (!Number.isFinite(replay.speed)) {
+    // instant has no clock to scrub: step back to 1× so the dragged winding can show
+    replay.speed = 1;
+    syncReplaySpeedRadios();
+  }
+  replay.index = target;
+  replay.elapsed = elapsedForIndex(target, replay.speed);
+  replay.lastTs = 0;
+  if (replay.playing && target >= windings) {
+    replay.playing = false;
+    stopReplayLoop();
+  }
+  updateReplayUi();
+  drawReplay();
+  if (replay.playing) startReplayLoop();
+}
+
+// ── Exports ────────────────────────────────────────────────────────────────
+
+/** Hand a Blob to the browser as a file download. */
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** The pin sequence as plain text, with the winding marks only when the toggle is on (R9). */
+function currentSequenceText(): string {
+  return sequenceText(state.sequence, settings.pins, { turns: settings.turns });
+}
+
+/**
+ * Render the artwork (showNumbers false) or the numbered pattern sheet
+ * (showNumbers true) at 300 dpi: an offscreen px × px canvas drawn by the same
+ * drawing code as the stage, PNG-encoded and given a pHYs chunk so it prints
+ * at the board's physical size.
+ */
+async function artworkPng(showNumbers: boolean): Promise<Blob> {
+  const px = exportPixelSize(displayDiameter(), settings.unit);
+  const off = document.createElement('canvas');
+  off.width = px;
+  off.height = px;
+  const c = off.getContext('2d');
+  if (!c) throw new Error('Canvas 2D context is unavailable');
+  c.fillStyle = settings.board;
+  c.fillRect(0, 0, px, px);
+  drawArtwork(c, px, { ...makeSpec(state.sequence), showNumbers });
+  const png = await new Promise<Blob>((resolve, reject) => {
+    off.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed'))), 'image/png');
+  });
+  const bytes = withDpi(new Uint8Array(await png.arrayBuffer()), 300);
+  return new Blob([new Uint8Array(bytes)], { type: 'image/png' });
+}
+
+let pngBusy = false;
+
+async function savePng(sheet: boolean): Promise<void> {
+  if (!hasChords() || pngBusy) return;
+  pngBusy = true;
+  clearError();
+  refreshControls();
+  try {
+    const blob = await artworkPng(sheet);
+    downloadBlob(blob, sheet ? 'from-threads-pattern-sheet.png' : 'from-threads-artwork.png');
+  } catch {
+    showError(T.pngError);
+  } finally {
+    pngBusy = false;
+    refreshControls();
+  }
+}
+
+let copiedTimer: number | undefined;
+
+async function copySequence(): Promise<void> {
+  if (!hasChords()) return;
+  const text = currentSequenceText();
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    showError(T.copyError);
+    return;
+  }
+  setButton(btnCopy, 'check', T.copied);
+  if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => {
+    copiedTimer = undefined;
+    setButton(btnCopy, 'copy', T.copy);
+  }, COPIED_MS);
+}
+
+function downloadTxt(): void {
+  if (!hasChords()) return;
+  downloadBlob(new Blob([currentSequenceText()], { type: 'text/plain;charset=utf-8' }), 'from-threads-pin-sequence.txt');
+}
+
+/** Print the pattern sheet: a new window, or a hidden iframe with srcdoc when the popup is blocked. */
+function printSheet(): void {
+  if (!hasChords()) return;
+  const html = patternSheetHtml({
+    sequence: state.sequence,
+    pins: settings.pins,
+    diameter: displayDiameter(),
+    unit: settings.unit,
+    turns: settings.turns,
+  });
+  const print = (w: Window | null | undefined): void => {
+    if (!w) return;
+    try {
+      w.focus();
+      w.print();
+    } catch {
+      /* the window refused printing: nothing more to do */
+    }
+  };
+  const win = window.open('', '_blank');
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    if (win.document.readyState === 'complete') window.setTimeout(() => print(win), 0);
+    else win.addEventListener('load', () => print(win), { once: true });
+    return;
+  }
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+  frame.srcdoc = html;
+  frame.addEventListener(
+    'load',
+    () => {
+      print(frame.contentWindow);
+      window.setTimeout(() => frame.remove(), 60_000);
+    },
+    { once: true },
+  );
+  document.body.append(frame);
 }
 
 // ── Settings ───────────────────────────────────────────────────────────────
@@ -530,6 +1117,7 @@ function setUnit(unit: Unit): void {
 // ── Tabs ───────────────────────────────────────────────────────────────────
 
 function setTab(next: Tab): void {
+  const changed = next !== state.tab;
   state.tab = next;
   for (const name of TABS) {
     const on = name === next;
@@ -538,6 +1126,11 @@ function setTab(next: Tab): void {
     tabButtons[name].tabIndex = on ? 0 : -1;
     tabPanels[name].hidden = !on;
   }
+  if (!changed) return;
+  clearError();
+  exitReplay();
+  if (next === 'camera') enterCameraTab();
+  else leaveCameraTab();
 }
 
 // ── Photo flow ─────────────────────────────────────────────────────────────
@@ -564,13 +1157,21 @@ function setPhotoPreview(file: File): void {
 async function loadPhoto(file: File): Promise<void> {
   clearError();
   cancelPendingSolve();
+  cancelLive();
+  stopCamera();
+  exitReplay();
   client.cancel();
   state.job = 'idle';
   hideBusy();
+  if (state.phase === 'live' || state.phase === 'frozen') {
+    state.phase = 'empty';
+    updateStage();
+  }
   try {
     const img = await decodeFile(file);
     setPhotoPreview(file);
     state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+    state.photoDarkness = state.darkness;
     state.phase = 'photo';
     state.sequence = [];
     state.solver = 'greedy';
@@ -636,6 +1237,8 @@ overlayToggle.addEventListener('change', () => {
 mirrorToggle.addEventListener('change', () => {
   settings.mirror = mirrorToggle.checked;
   mirrorState.textContent = settings.mirror ? T.on : T.off;
+  applyMirror();
+  if (state.phase === 'live') liveStep(true); // the next capture is mirrored too
 });
 
 // Winding direction (R9): output text only — never the artwork or the solver.
@@ -654,11 +1257,11 @@ for (const radio of solverRadios) {
     if (!radio.checked) return;
     if (radio.value === 'greedy') {
       state.solver = 'greedy';
-      startSolve();
-    } else if (state.darkness && hasChords()) {
+      startSolve(); // live → a fresh stream solve; otherwise the current darkness
+    } else if (state.darkness && hasChords() && state.phase !== 'live') {
       startRefine();
     } else {
-      syncSolverRadios(); // nothing to refine yet
+      syncSolverRadios(); // nothing to refine yet (or live: keep generating)
     }
   });
 }
@@ -676,6 +1279,37 @@ btnCameraChoose.addEventListener('click', pickFile);
 btnWind.addEventListener('click', () => {
   if (state.darkness && state.job === 'idle') startSolve();
 });
+
+// Camera: Start camera / Use frame / Go live
+btnFrame.addEventListener('click', () => {
+  if (state.phase === 'live') useFrame();
+  else if (state.phase === 'frozen') goLive();
+  else void openCamera();
+});
+
+// Replay
+btnProcess.addEventListener('click', enterReplay);
+btnReplayToggle.addEventListener('click', toggleReplayPlay);
+btnReplayDone.addEventListener('click', exitReplay);
+replayScrub.addEventListener('input', scrubReplay);
+for (const radio of replaySpeedRadios) {
+  radio.addEventListener('change', () => {
+    if (radio.checked) setReplaySpeed(radio.value);
+  });
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && replay.active) {
+    e.preventDefault();
+    exitReplay();
+  }
+});
+
+// Exports
+btnSavePng.addEventListener('click', () => void savePng(false));
+btnSheetPng.addEventListener('click', () => void savePng(true));
+btnCopy.addEventListener('click', () => void copySequence());
+btnTxt.addEventListener('click', downloadTxt);
+btnSheet.addEventListener('click', printSheet);
 
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
@@ -729,6 +1363,8 @@ for (const slot of document.querySelectorAll<HTMLElement>('[data-icon]')) {
 // Initial state
 setTab('photo');
 applySettingsToInputs();
+applyMirror();
+updateCameraUi();
 updateStage();
 updateOutputs();
 drawNow();

@@ -52,6 +52,18 @@ export const T = {
   downloadTxt: 'Download .txt',
   printSheet: 'Print pattern sheet',
   savePng: 'Save PNG · 300 dpi',
+  saveSheetPng: 'Sheet PNG · 300 dpi',
+  copied: 'Copied',
+  startingCamera: 'Starting camera…',
+  pause: 'Pause',
+  play: 'Play',
+  done: 'Done',
+  scrubWinding: 'Scrub the winding',
+  replaySpeed: 'Replay speed',
+  speed1: '1×',
+  speed4: '4×',
+  speed16: '16×',
+  speedInstant: 'instant',
 
   // Outputs
   threadLength: 'Thread length',
@@ -70,12 +82,18 @@ export const T = {
   windingsBudgetSub: (density: number, budget: number) => `density ${density}% · of ${budget} budget`,
   pinsUsedSub: (pins: number) => `distinct pins of ${pins}`,
 
+  // Replay
+  winding: (k: number, windings: number) => `winding ${k} / ${windings}`,
+  windingPin: (k: number, windings: number, a: number, b: number) =>
+    `winding ${k} / ${windings} · pin ${a} → ${b}`,
+
   // States
   solving: 'Solving…',
   refining: 'Refining…',
   live: 'live',
   capturedPaused: 'Captured · live paused',
   cameraOff: 'camera off',
+  cameraLive: 'camera live',
 
   // Empty states
   stageEmptyTitle: 'Your artwork will appear here',
@@ -86,6 +104,9 @@ export const T = {
 
   // Errors
   photoError: 'Could not read that image — try another file.',
+  cameraError: 'Camera unavailable — choose a photo instead.',
+  copyError: 'Could not copy — the clipboard was refused.',
+  pngError: 'Could not create the PNG.',
   solveError: (message: string) =>
     message ? `The solver could not finish: ${message}` : 'The solver could not finish.',
 };
