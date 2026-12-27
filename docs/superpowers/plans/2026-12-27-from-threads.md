@@ -1533,6 +1533,8 @@ Concretely in `main.ts`:
 
 - [ ] **Step 1: Add the camera live flow, Use frame / Go live, mirror toggle wiring to `src/main.ts`** (video element + CSS mirror in `index.html`/`styles.css`).
 - [ ] **Step 2: Add the replay mode with Play/Pause, scrubber, speed, Done** (toolbar markup + `requestAnimationFrame` loop).
+- [ ] **Step 2a (R12 — icons): buttons carry inline Tabler icons** (the set mellonis.ru and poetry.mellonis.ru use, MIT; no dependency): inline `<svg viewBox="0 0 24 24" width="18" height="18">` markup in a small `src/icons.ts` — `IconPlayerPlayFilled` on Show process / Play, `IconPlayerPauseFilled` on Pause, `IconPlayerStopFilled` on Stop, `IconCopy` on Copy, `IconDownload` on Download .txt, `IconPrinter` on Print pattern sheet, `IconCamera` on the Camera tab, `IconPhoto` on Choose photo…/Change…. The path data is in the ledger file `task-14-icons.md`. Icons are `aria-hidden="true"`, sized 16–18 px, `vertical-align:-2px` inside buttons, colour `currentColor`; every button keeps its text label.
+
 - [ ] **Step 3: Add the exports (PNG 300 dpi with pHYs, Copy, .txt, pattern sheet print).**
 - [ ] **Step 4: Verify** — typecheck, tests, build; manual browser check as above.
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "feat: camera live mode, show process replay and exports"`
