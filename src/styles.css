@@ -198,7 +198,7 @@ code {
 }
 
 .btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ink), light-dark(#ffffff, #000000) 5%);
+  background: color-mix(in srgb, var(--panel), var(--ink) 8%);
 }
 
 .btn.primary {
