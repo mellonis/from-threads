@@ -12,8 +12,8 @@ import './styles.css';
 import { startCamera } from './camera';
 import type { CameraHandle } from './camera';
 import { ICONS } from './icons';
-import { captureFrame, decodeFile } from './image';
-import type { RgbaImage } from './image';
+import { captureFrame, centreCrop, clampCrop, decodeFile, decodeSize } from './image';
+import type { CropRect, RgbaImage } from './image';
 import { withDpi } from './png';
 import { darknessFromRgba } from './preprocess';
 import { drawArtwork, drawReplayFrame, exportPixelSize, replayIndex } from './render';
@@ -67,6 +67,8 @@ const settings = {
   mirror: true, // R16: the camera is mirrored by default (preview and capture)
   turns: true,
   ghost: true, // Source ghost: draw the picture the sequence came from under the threads (R14; on by default, R18)
+  crop: null as CropRect | null, // R15: the live camera's crop square; null = the centre square
+  photoCrop: null as CropRect | null, // R15: the chosen photo's crop square; null = the centre square
 };
 
 const state = {
@@ -77,6 +79,9 @@ const state = {
   photoDarkness: null as DarknessMap | null,
   /** The chosen photo's pixels, so the Source ghost matches a restored photo solve (R14). */
   photoSource: null as RgbaImage | null,
+  /** The chosen photo's file and its decoded size (≤ 1024): the crop ring's frame (R15). */
+  photoFile: null as File | null,
+  photoSize: null as { width: number; height: number } | null,
   sequence: [] as number[],
   solver: 'greedy' as SolverKind,
   job: 'idle' as Job,
@@ -200,6 +205,10 @@ const btnFrame = byId<HTMLButtonElement>('btn-frame');
 const video = byId<HTMLVideoElement>('camera-video');
 const camFace = byId<HTMLDivElement>('cam-face');
 const cameraPreview = byId<HTMLDivElement>('camera-preview');
+const cameraCrop = byId<HTMLDivElement>('camera-crop');
+const cameraCropHandle = byId<HTMLSpanElement>('camera-crop-handle');
+const photoCrop = byId<HTMLDivElement>('photo-crop');
+const photoCropHandle = byId<HTMLSpanElement>('photo-crop-handle');
 const cameraLabel = byId<HTMLSpanElement>('camera-label');
 const sourceError = byId<HTMLDivElement>('source-error');
 const dropHint = byId<HTMLDivElement>('drop-hint');
@@ -207,6 +216,247 @@ const dropHint = byId<HTMLDivElement>('drop-hint');
 const TABS: Tab[] = ['camera', 'photo'];
 const tabButtons: Record<Tab, HTMLButtonElement> = { camera: byId('tab-camera'), photo: byId('tab-photo') };
 const tabPanels: Record<Tab, HTMLElement> = { camera: byId('camera-body'), photo: byId('photo-body') };
+
+// ── Crop circle (R15) ──────────────────────────────────────────────────────
+//
+// The square the artwork is generated from, drawn as a circle over the preview:
+// the camera stream while live, the chosen photo on the Photo tab. Drag inside
+// the circle to move it, the corner handle to resize it. The crop is a square
+// in the source's own pixels — the circle's bounding square — so the picture
+// inside the circle is exactly what the solver gets, never stretched.
+
+/** How a frame maps onto its preview box: source pixels → CSS pixels. */
+interface Fit {
+  scale: number;
+  offX: number;
+  offY: number;
+  frameW: number;
+  frameH: number;
+  /** Mirrored source: the frame's left edge shows on the right of the preview. */
+  flip: boolean;
+}
+
+/** The fit of a `frameW × frameH` frame in a `boxW × boxH` preview (cover or contain). */
+function fitOf(frameW: number, frameH: number, boxW: number, boxH: number, mode: 'cover' | 'contain', flip: boolean): Fit {
+  const scale = mode === 'cover' ? Math.max(boxW / frameW, boxH / frameH) : Math.min(boxW / frameW, boxH / frameH);
+  return { scale, offX: (boxW - frameW * scale) / 2, offY: (boxH - frameH * scale) / 2, frameW, frameH, flip };
+}
+
+/** The crop's rectangle on screen, in CSS pixels inside the preview box. */
+function cropBox(crop: CropRect, fit: Fit): { left: number; top: number; size: number } {
+  const left = fit.offX + (fit.flip ? fit.frameW - crop.x - crop.size : crop.x) * fit.scale;
+  return { left, top: fit.offY + crop.y * fit.scale, size: crop.size * fit.scale };
+}
+
+/** The crop a screen rectangle stands for: the inverse of cropBox. */
+function boxCrop(left: number, top: number, size: number, fit: Fit): CropRect {
+  const x = (left - fit.offX) / fit.scale;
+  const y = (top - fit.offY) / fit.scale;
+  return { x: fit.flip ? fit.frameW - x - size : x, y, size };
+}
+
+/** What a crop ring needs to know about its source. */
+interface CropRingSource {
+  /** The frame → preview fit, or null while the ring cannot be shown. */
+  fit(): Fit | null;
+  /** The crop to show (clamped to the frame). */
+  crop(): CropRect;
+  /** A drag or a key press chose a new crop (already clamped by the ring). */
+  set(crop: CropRect): void;
+  /** False while the ring is shown but inert (a frozen camera frame). */
+  active(): boolean;
+}
+
+/**
+ * Wire a crop ring: pointer drag inside the circle moves it, the handle resizes
+ * it, arrow keys move it and +/- resize it while it has focus. The ring is
+ * always a square in the source's pixels, so it stays a circle on screen.
+ */
+function bindCropRing(
+  ring: HTMLDivElement,
+  handle: HTMLSpanElement,
+  boxEl: HTMLElement,
+  src: CropRingSource,
+): { render(): void } {
+  /** A drag in progress: which gesture, where the pointer started, where the ring was. */
+  let drag: {
+    mode: 'move' | 'size';
+    id: number;
+    left: number;
+    top: number;
+    size: number;
+    px: number;
+    py: number;
+    fit: Fit;
+  } | null = null;
+
+  function render(): void {
+    const fit = src.fit();
+    ring.hidden = fit === null;
+    if (!fit) return;
+    const box = cropBox(src.crop(), fit);
+    ring.style.left = `${box.left}px`;
+    ring.style.top = `${box.top}px`;
+    ring.style.width = `${box.size}px`;
+    ring.style.height = `${box.size}px`;
+    const inert = !src.active();
+    ring.classList.toggle('inert', inert);
+    ring.tabIndex = inert ? -1 : 0;
+  }
+
+  function onDown(e: PointerEvent): void {
+    if (!src.active() || e.button !== 0) return;
+    const fit = src.fit();
+    if (!fit) return;
+    e.preventDefault();
+    const crop = src.crop();
+    const box = cropBox(crop, fit);
+    const rect = boxEl.getBoundingClientRect();
+    drag = {
+      mode: e.target === handle ? 'size' : 'move',
+      id: e.pointerId,
+      left: box.left,
+      top: box.top,
+      size: crop.size,
+      px: e.clientX - rect.left,
+      py: e.clientY - rect.top,
+      fit,
+    };
+    try {
+      ring.setPointerCapture(e.pointerId);
+    } catch {
+      /* the pointer is already gone (or synthetic): the drag still works without capture */
+    }
+    ring.focus({ preventScroll: true });
+  }
+
+  function onMove(e: PointerEvent): void {
+    if (!drag || e.pointerId !== drag.id) return;
+    e.preventDefault();
+    const fit = drag.fit;
+    const rect = boxEl.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    if (drag.mode === 'move') {
+      const next = boxCrop(drag.left + (px - drag.px), drag.top + (py - drag.py), drag.size, fit);
+      src.set(clampCrop(next, fit.frameW, fit.frameH));
+    } else {
+      // The handle drags the corner; the ring's top-left stays where it is on screen.
+      const size = Math.max(px - drag.left, py - drag.top, 0) / fit.scale;
+      src.set(clampCrop(boxCrop(drag.left, drag.top, size, fit), fit.frameW, fit.frameH));
+    }
+    render();
+  }
+
+  function onUp(e: PointerEvent): void {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (ring.hasPointerCapture(e.pointerId)) ring.releasePointerCapture(e.pointerId);
+    drag = null;
+  }
+
+  function onKey(e: KeyboardEvent): void {
+    if (!src.active()) return;
+    const fit = src.fit();
+    if (!fit) return;
+    const step = 0.02 * Math.min(fit.frameW, fit.frameH); // 2 % of the frame
+    const crop = src.crop();
+    let next: CropRect;
+    switch (e.key) {
+      case 'ArrowLeft':
+        next = { ...crop, x: crop.x + (fit.flip ? step : -step) };
+        break;
+      case 'ArrowRight':
+        next = { ...crop, x: crop.x + (fit.flip ? -step : step) };
+        break;
+      case 'ArrowUp':
+        next = { ...crop, y: crop.y - step };
+        break;
+      case 'ArrowDown':
+        next = { ...crop, y: crop.y + step };
+        break;
+      case '+':
+      case '=':
+        // resize about the circle's centre
+        next = { ...crop, x: crop.x - step / 2, y: crop.y - step / 2, size: crop.size + step };
+        break;
+      case '-':
+      case '_':
+        next = { ...crop, x: crop.x + step / 2, y: crop.y + step / 2, size: crop.size - step };
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    src.set(clampCrop(next, fit.frameW, fit.frameH));
+    render();
+  }
+
+  ring.addEventListener('pointerdown', onDown);
+  ring.addEventListener('pointermove', onMove);
+  ring.addEventListener('pointerup', onUp);
+  ring.addEventListener('pointercancel', onUp);
+  ring.addEventListener('keydown', onKey);
+  return { render };
+}
+
+/** The camera ring: over the live stream (mirrored with it), inert while frozen. */
+const cameraRing = bindCropRing(cameraCrop, cameraCropHandle, cameraPreview, {
+  fit() {
+    if (state.tab !== 'camera' || camera === null) return null;
+    const fw = video.videoWidth;
+    const fh = video.videoHeight;
+    const bw = cameraPreview.clientWidth;
+    const bh = cameraPreview.clientHeight;
+    if (!fw || !fh || bw < 2 || bh < 2) return null;
+    // the video is object-fit: contain, and shown mirrored when the mirror box is on
+    return fitOf(fw, fh, bw, bh, 'contain', settings.mirror);
+  },
+  crop() {
+    const fw = video.videoWidth;
+    const fh = video.videoHeight;
+    if (!fw || !fh) return { x: 0, y: 0, size: 0 };
+    return settings.crop ? clampCrop(settings.crop, fw, fh) : centreCrop(fw, fh);
+  },
+  set(crop) {
+    settings.crop = crop; // the next live frame is captured from here
+  },
+  active() {
+    return state.phase === 'live';
+  },
+});
+
+/** The photo ring: over the decoded photo on the Photo tab. */
+const photoRing = bindCropRing(photoCrop, photoCropHandle, photoPreview, {
+  fit() {
+    const size = state.photoSize;
+    if (state.tab !== 'photo' || state.phase !== 'photo' || !size || photoPreview.hidden) return null;
+    const bw = photoPreview.clientWidth;
+    const bh = photoPreview.clientHeight;
+    if (bw < 2 || bh < 2) return null;
+    return fitOf(size.width, size.height, bw, bh, 'contain', false); // the photo is object-fit: contain
+  },
+  crop() {
+    const size = state.photoSize;
+    if (!size) return { x: 0, y: 0, size: 0 };
+    return settings.photoCrop ? clampCrop(settings.photoCrop, size.width, size.height) : centreCrop(size.width, size.height);
+  },
+  set(crop) {
+    settings.photoCrop = crop;
+    schedulePhotoCropSolve(); // the artwork is solved from the new square (debounced)
+  },
+  active() {
+    return state.phase === 'photo';
+  },
+});
+
+/** Draw both crop rings where their sources are now. */
+function renderCrops(): void {
+  cameraRing.render();
+  photoRing.render();
+}
+
+cameraCrop.setAttribute('aria-label', T.cropCircle);
+photoCrop.setAttribute('aria-label', T.cropCircle);
 
 // ── Worker ─────────────────────────────────────────────────────────────────
 
@@ -457,6 +707,7 @@ function refreshControls(): void {
   btnWind.hidden = !hasPhoto || has;
   btnWind.disabled = state.job === 'solve';
   photoMeta.hidden = !hasPhoto;
+  renderCrops(); // the photo ring appears with the photo preview (R15)
 }
 
 let lastProgressText = 0;
@@ -625,6 +876,7 @@ function stopRefine(): void {
 /** The preview is mirrored left-right when the mirror checkbox is on (capture mirrors too). */
 function applyMirror(): void {
   video.classList.toggle('mirror', settings.mirror);
+  renderCrops(); // the crop ring follows its picture on screen (R15)
 }
 
 /** The camera panel's button and label follow the phase: Start camera / Use frame / Go live. */
@@ -640,6 +892,7 @@ function updateCameraUi(): void {
   camFace.hidden = camera !== null;
   cameraLabel.textContent = camera ? T.cameraLive : T.cameraOff;
   cameraPreview.classList.toggle('frozen', state.phase === 'frozen');
+  renderCrops(); // shown while the camera runs, inert while frozen (R15)
 }
 
 /** Ask for the camera and start generating from its stream. */
@@ -710,12 +963,28 @@ function cancelLive(): void {
   }
 }
 
+/**
+ * R15: the frame is captured from the crop square only — the circle's square,
+ * or the centre square until the ring is moved. The darkness map, the ghost,
+ * the thumbnail and the solve all come from it.
+ */
 function tryCapture(): RgbaImage | null {
   try {
-    return captureFrame(video, settings.mirror);
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    return captureFrame(video, settings.mirror, 1024, settings.crop ?? centreCrop(vw, vh));
   } catch {
     return null;
   }
+}
+
+/** R15: when the stream's frame size changes, keep the crop square inside it. */
+function syncCameraCrop(): void {
+  const fw = video.videoWidth;
+  const fh = video.videoHeight;
+  if (!fw || !fh) return;
+  if (settings.crop) settings.crop = clampCrop(settings.crop, fw, fh);
+  cameraRing.render();
 }
 
 /**
@@ -791,6 +1060,7 @@ function goLive(): void {
 }
 
 function enterCameraTab(): void {
+  cancelPhotoCrop(); // a pending photo-crop solve belongs to the Photo tab
   if (!camera && !cameraStarting) void openCamera();
 }
 
@@ -1235,9 +1505,31 @@ function setUnit(unit: Unit): void {
 
 // ── Tabs ───────────────────────────────────────────────────────────────────
 
+/** R17: the last source mode, remembered across a page refresh — the only persisted state. */
+const MODE_KEY = 'from-threads:mode';
+
+/** The stored mode: 'camera' only when it was stored; 'photo' for nothing, a bad value or blocked storage. */
+function readStoredMode(): Tab {
+  try {
+    return window.localStorage.getItem(MODE_KEY) === 'camera' ? 'camera' : 'photo';
+  } catch {
+    return 'photo'; // private mode / storage blocked: the default still works
+  }
+}
+
+/** Remember the mode (R17). Storage that refuses (private mode) is silently ignored. */
+function storeMode(mode: Tab): void {
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    /* not remembered — the page still works */
+  }
+}
+
 function setTab(next: Tab): void {
   const changed = next !== state.tab;
   state.tab = next;
+  storeMode(next); // R17: written on every switch, including a photo user's return to Photo
   for (const name of TABS) {
     const on = name === next;
     tabButtons[name].classList.toggle('on', on);
@@ -1245,6 +1537,7 @@ function setTab(next: Tab): void {
     tabButtons[name].tabIndex = on ? 0 : -1;
     tabPanels[name].hidden = !on;
   }
+  renderCrops(); // each ring shows only on its own tab (R15)
   if (!changed) return;
   clearError();
   exitReplay();
@@ -1273,9 +1566,59 @@ function setPhotoPreview(file: File): void {
   };
 }
 
+let photoCropTimer: number | undefined;
+
+function cancelPhotoCrop(): void {
+  if (photoCropTimer !== undefined) {
+    window.clearTimeout(photoCropTimer);
+    photoCropTimer = undefined;
+  }
+}
+
+/** R15: a moved photo circle re-solves after the same beat as the other settings. */
+function schedulePhotoCropSolve(): void {
+  cancelPhotoCrop();
+  if (state.phase !== 'photo' || !state.photoFile) return;
+  photoCropTimer = window.setTimeout(() => {
+    photoCropTimer = undefined;
+    void applyPhotoCrop();
+  }, RESOLVE_DELAY_MS);
+}
+
+/**
+ * R15: decode the photo again with its crop square and take the darkness map,
+ * the ghost and the solve from that square only — the artwork is generated
+ * from the selected area, with no deformation (the square is drawn 1:1).
+ */
+async function applyPhotoCrop(): Promise<void> {
+  const file = state.photoFile;
+  if (!file || state.phase !== 'photo') return;
+  let img: RgbaImage;
+  try {
+    img = await decodeFile(file, 1024, settings.photoCrop ?? undefined);
+  } catch {
+    showError(T.photoError);
+    return;
+  }
+  if (state.photoFile !== file || state.phase !== 'photo') return; // another photo, or the camera, took over
+  state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+  state.photoDarkness = state.darkness;
+  state.photoSource = img;
+  setGhostSource(img); // R14: the ghost is the crop square the sequence came from
+  state.sequence = [];
+  state.solver = 'greedy';
+  state.job = 'idle';
+  syncSolverRadios();
+  hideBusy();
+  updateOutputs(); // empty outputs while the new solve runs
+  drawNow(); // bare board and pins
+  startSolve();
+}
+
 async function loadPhoto(file: File): Promise<void> {
   clearError();
   cancelPendingSolve();
+  cancelPhotoCrop();
   cancelLive();
   stopCamera();
   exitReplay();
@@ -1287,12 +1630,20 @@ async function loadPhoto(file: File): Promise<void> {
     updateStage();
   }
   try {
-    const img = await decodeFile(file);
+    // The photo decoded to its natural aspect (≤ 1024): its pixels are the crop ring's frame (R15).
+    const decoded = await decodeSize(file);
+    state.photoFile = file;
+    state.photoSize = decoded;
+    settings.photoCrop = null; // a new photo starts at the centre square
     setPhotoPreview(file);
+    // R15: the darkness map and the ghost come from the crop square only — the
+    // centre square of a new photo.
+    const img = await decodeFile(file, 1024, centreCrop(decoded.width, decoded.height));
+    if (state.photoFile !== file) return; // another photo was chosen while decoding
     state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
     state.photoDarkness = state.darkness;
     state.photoSource = img;
-    setGhostSource(img); // R14: the ghost is the decoded photo
+    setGhostSource(img); // R14: the ghost is the crop square of the decoded photo
     state.phase = 'photo';
     state.sequence = [];
     state.solver = 'greedy';
@@ -1474,11 +1825,21 @@ document.addEventListener('drop', (e) => {
   if (file) void loadPhoto(file);
 });
 
+// R15: the stream's frame size can change (a device switch, the first frame) — keep the crop inside it
+video.addEventListener('loadedmetadata', syncCameraCrop);
+video.addEventListener('resize', syncCameraCrop);
+
 // Redraw when the canvas box or the colour scheme changes
 if (typeof ResizeObserver !== 'undefined') {
   new ResizeObserver(() => drawNow()).observe(canvas);
+  const cropObserver = new ResizeObserver(() => renderCrops());
+  cropObserver.observe(cameraPreview);
+  cropObserver.observe(photoPreview);
 }
-window.addEventListener('resize', drawNow);
+window.addEventListener('resize', () => {
+  drawNow();
+  renderCrops();
+});
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawNow);
 
 // Icons (inline Tabler SVGs, from src/icons.ts)
@@ -1487,11 +1848,12 @@ for (const slot of document.querySelectorAll<HTMLElement>('[data-icon]')) {
   if (svg) slot.innerHTML = svg;
 }
 
-// Initial state
-setTab('photo');
+// Initial state — R17: the last mode (Camera or Photo) is restored as if its tab was clicked
+setTab(readStoredMode());
 applySettingsToInputs();
 applyMirror();
 updateCameraUi();
 updateStage();
 updateOutputs();
 drawNow();
+renderCrops();

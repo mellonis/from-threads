@@ -464,13 +464,15 @@ input[type='range']:focus-visible {
 }
 
 /* The live camera stream sits over the placeholder face; mirrored when the
-   mirror checkbox is on (the captured frame is mirrored to match, R: mirror). */
+   mirror checkbox is on (the captured frame is mirrored to match, R: mirror).
+   The whole frame is shown (contain), so the crop circle (R15) can be put
+   anywhere on it and is never cut off by the preview box. */
 .preview.cam .cam-video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   background: #000000;
 }
 
@@ -482,11 +484,59 @@ input[type='range']:focus-visible {
   background: var(--stage);
 }
 
+/* The whole photo is shown (contain), so the crop circle can be put anywhere on
+   it — what the ring covers is exactly the square the artwork is solved from. */
 .preview.photo img {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+}
+
+/* R15: the crop circle over the camera stream and over the photo. A thin ink
+   ring, the rest of the preview dimmed, a round handle at the bottom-right.
+   The ring is the circle's bounding square: drag inside it to move, the handle
+   to resize. Monochrome (R13): ink ring, black dim. */
+.crop-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.crop-ring:active {
+  cursor: grabbing;
+}
+
+/* Frozen (after Use frame): the ring stays visible but cannot be dragged. */
+.crop-ring.inert {
+  pointer-events: none;
+  cursor: default;
+}
+
+.crop-ring:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.crop-handle {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink);
+  border: 1.5px solid var(--bg);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.crop-ring.inert .crop-handle {
+  cursor: default;
 }
 
 .cam-face {

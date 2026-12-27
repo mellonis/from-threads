@@ -88,6 +88,10 @@ export const T = {
   windingPin: (k: number, windings: number, a: number, b: number) =>
     `winding ${k} / ${windings} · pin ${a} → ${b}`,
 
+  // Crop circle (R15): the area the artwork is generated from
+  cropCircle: 'Crop area — drag to move, corner to resize',
+  cropHint: 'Drag the circle to move the area; the corner handle resizes it.',
+
   // States
   solving: 'Solving…',
   refining: 'Refining…',
