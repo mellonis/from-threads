@@ -1371,7 +1371,7 @@ describe('pattern sheet', () => {
     expect(html).toContain('<svg');
     expect(html).toContain('>1<');        // label of pin 1
     expect(html).toContain('>11<');
-    expect(html).toContain('1: 1, 47, 111, 19');
+    expect(html).toContain('1: 1, 47, 112, 19');
   });
 
   it('handles an empty sequence', () => {
