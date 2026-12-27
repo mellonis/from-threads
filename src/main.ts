@@ -75,6 +75,8 @@ const state = {
   darkness: null as DarknessMap | null,
   /** The chosen photo's darkness map, kept so leaving the camera can restore it. */
   photoDarkness: null as DarknessMap | null,
+  /** The chosen photo's pixels, so the Source ghost matches a restored photo solve (R14). */
+  photoSource: null as RgbaImage | null,
   sequence: [] as number[],
   solver: 'greedy' as SolverKind,
   job: 'idle' as Job,
@@ -90,7 +92,14 @@ const replay = {
   index: 0,
   lastTs: 0,
   raf: 0,
+  /** What the stage currently shows: the drawn index and the canvas backing size. */
+  drawnIndex: -1,
+  drawnW: 0,
+  drawnH: 0,
 };
+
+/** The playing state the toggle button was last rendered with (the button is rebuilt only on a flip). */
+let replayButtonPlaying: boolean | null = null;
 
 /** The running camera stream, if any; `cameraStarting` while the permission prompt is open. */
 let camera: CameraHandle | null = null;
@@ -100,10 +109,12 @@ let liveBusy = false;
 let liveTimer: number | undefined;
 
 /**
- * R14: the picture the current sequence was solved from, as an offscreen
- * canvas — the captured frame for live / frozen, the decoded photo for a photo.
- * Drawn as a ghost under the threads when the checkbox is on; never exported.
+ * R14: the picture the current sequence was solved from — the captured frame
+ * for live / frozen, the decoded photo for a photo. Kept as raw pixels and
+ * turned into an offscreen canvas only while the Source ghost box is on.
+ * Drawn as a ghost under the threads; never exported.
  */
+let ghostSource: RgbaImage | null = null;
 let ghostImage: HTMLCanvasElement | null = null;
 
 // ── DOM ────────────────────────────────────────────────────────────────────
@@ -211,28 +222,35 @@ function displayDiameter(): number {
   return shownDiameter(settings.diameter, settings.diameterUnit, settings.unit);
 }
 
-/** Keep the pixels a solve was fed from as the source ghost. */
+/** Keep the pixels the sequence was solved from; the canvas is built only while the box is on. */
 function setGhostSource(img: RgbaImage | null): void {
-  if (!img) {
-    ghostImage = null;
-    return;
-  }
-  if (!ghostImage) ghostImage = document.createElement('canvas');
-  ghostImage.width = img.width;
-  ghostImage.height = img.height;
-  const c = ghostImage.getContext('2d');
-  if (!c) {
-    ghostImage = null;
-    return;
-  }
-  const data = c.createImageData(img.width, img.height);
-  data.data.set(img.rgba);
+  ghostSource = img;
+  ghostImage = null;
+  if (settings.ghost) ensureGhostImage();
+}
+
+/** The ghost canvas for the current source (capture size, ≤ 1024), or null without a source. */
+function ensureGhostImage(): HTMLCanvasElement | null {
+  if (ghostImage) return ghostImage;
+  if (!ghostSource) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = ghostSource.width;
+  canvas.height = ghostSource.height;
+  const c = canvas.getContext('2d');
+  if (!c) return null;
+  const data = c.createImageData(ghostSource.width, ghostSource.height);
+  data.data.set(ghostSource.rgba);
   c.putImageData(data, 0, 0);
+  ghostImage = canvas;
+  ghostSource = null; // the canvas holds the pixels now
+  return canvas;
 }
 
 /** The ghost the screen drawing adds when the Source ghost box is on (never the export). */
 function ghostOf(): ArtworkSpec['ghost'] {
-  return settings.ghost && ghostImage ? { image: ghostImage, alpha: GHOST_ALPHA } : undefined;
+  if (!settings.ghost) return undefined;
+  const image = ensureGhostImage();
+  return image ? { image, alpha: GHOST_ALPHA } : undefined;
 }
 
 /**
@@ -285,12 +303,20 @@ function makeSpec(sequence: number[]): ArtworkSpec {
   };
 }
 
-/** Size the canvas to its CSS box × devicePixelRatio and run `draw` on the board square. */
-function withStageCanvas(draw: (c: CanvasRenderingContext2D, px: number) => void): void {
-  if (!ctx || canvas.hidden) return;
+/** The sized stage: the 2D context and the board square inside the backing store. */
+interface Stage {
+  c: CanvasRenderingContext2D;
+  w: number;
+  h: number;
+  px: number;
+}
+
+/** Size the canvas to its CSS box × devicePixelRatio; null while it is hidden or has no box. */
+function stageCanvas(): Stage | null {
+  if (!ctx || canvas.hidden) return null;
   const cssW = canvas.clientWidth;
   const cssH = canvas.clientHeight;
-  if (cssW < 2 || cssH < 2) return;
+  if (cssW < 2 || cssH < 2) return null;
 
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(cssW * dpr));
@@ -299,29 +325,49 @@ function withStageCanvas(draw: (c: CanvasRenderingContext2D, px: number) => void
     canvas.width = w;
     canvas.height = h;
   }
+  return { c: ctx, w, h, px: Math.min(w, h) };
+}
 
-  const px = Math.min(w, h);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  ctx.save();
-  ctx.translate((w - px) / 2, (h - px) / 2);
-  draw(ctx, px);
-  ctx.restore();
+/** Clear the stage and run `draw` on the centred board square. */
+function paintStage(s: Stage, draw: (c: CanvasRenderingContext2D, px: number) => void): void {
+  s.c.setTransform(1, 0, 0, 1, 0, 0);
+  s.c.clearRect(0, 0, s.w, s.h);
+  s.c.save();
+  s.c.translate((s.w - s.px) / 2, (s.h - s.px) / 2);
+  draw(s.c, s.px);
+  s.c.restore();
+}
+
+/** Size the canvas to its CSS box × devicePixelRatio and run `draw` on the board square. */
+function withStageCanvas(draw: (c: CanvasRenderingContext2D, px: number) => void): void {
+  const s = stageCanvas();
+  if (s) paintStage(s, draw);
 }
 
 /** Draw the current sequence (the bare board when empty), or the replay frame while replaying. */
 function drawNow(): void {
   if (replay.active) {
-    drawReplay();
+    // A resize / colour / diameter change while replaying redraws the same winding.
+    drawReplay(true);
     return;
   }
   // The screen path carries the source ghost when the checkbox is on; replays and exports never do.
   withStageCanvas((c, px) => drawArtwork(c, px, { ...makeSpec(state.sequence), ghost: ghostOf() }));
 }
 
-/** One replay frame at the current replay index (drawReplayFrame hides the pin numbers and the ghost). */
-function drawReplay(): void {
-  withStageCanvas((c, px) => drawReplayFrame(c, px, makeSpec(state.sequence), replay.index));
+/**
+ * One replay frame at the current replay index (drawReplayFrame hides the pin
+ * numbers and the ghost). Nothing is redrawn while the index and the canvas
+ * backing size are unchanged; `force` redraws anyway (resize, colour, Done, speed).
+ */
+function drawReplay(force = false): void {
+  const s = stageCanvas();
+  if (!s) return;
+  if (!force && replay.drawnIndex === replay.index && replay.drawnW === s.w && replay.drawnH === s.h) return;
+  paintStage(s, (c, px) => drawReplayFrame(c, px, makeSpec(state.sequence), replay.index));
+  replay.drawnIndex = replay.index;
+  replay.drawnW = s.w;
+  replay.drawnH = s.h;
 }
 
 /** Empty-state placeholder, the canvas and the live marker. */
@@ -440,6 +486,9 @@ function syncSolverRadios(): void {
 }
 
 function applyResult(sequence: number[], solver: SolverKind): void {
+  // While the stream generates, only a liveStep answer may change the sequence.
+  // Live entry cancels pending photo/refine work; anything still arriving is ignored.
+  if (state.phase === 'live') return;
   state.job = 'idle';
   state.solver = solver;
   state.sequence = sequence;
@@ -605,6 +654,8 @@ async function openCamera(): Promise<void> {
       return;
     }
     clearError();
+    // Supersede any photo solve or refine still in flight before the stream takes over.
+    client.cancel();
     state.phase = 'live';
     state.solver = 'greedy';
     syncSolverRadios();
@@ -716,6 +767,14 @@ function useFrame(): void {
 /** Go live: resume generating from the stream, discarding the frozen capture. */
 function goLive(): void {
   if (state.phase !== 'frozen' || !camera) return;
+  // A refine still running on the frozen frame is dropped: the stream takes over (Greedy).
+  if (state.job !== 'idle') {
+    client.cancel();
+    state.job = 'idle';
+    hideBusy();
+  }
+  state.solver = 'greedy';
+  syncSolverRadios();
   state.phase = 'live';
   updateStage();
   updateCameraUi();
@@ -744,6 +803,7 @@ function leaveCameraTab(): void {
   if (state.photoDarkness) {
     // Back to the chosen photo: its darkness map is still there, solve it again.
     state.darkness = state.photoDarkness;
+    setGhostSource(state.photoSource); // R14: the ghost is the photo, not the last camera frame
     state.phase = 'photo';
     state.sequence = [];
     updateCameraUi();
@@ -818,16 +878,24 @@ function replayTick(ts: number): void {
 function updateReplayUi(): void {
   const windings = replayWindings();
   const index = Math.min(Math.max(replay.index, 0), windings);
-  replayScrub.max = String(windings);
-  replayScrub.value = String(index);
+  const max = String(windings);
+  const value = String(index);
+  if (replayScrub.max !== max) replayScrub.max = max;
+  if (replayScrub.value !== value) replayScrub.value = value;
   replayScrub.disabled = windings === 0;
+
   const sequence = state.sequence;
-  if (sequence.length >= 2 && index + 1 < sequence.length) {
-    replayText.textContent = T.windingPin(index, windings, pinNumber(sequence[index]), pinNumber(sequence[index + 1]));
-  } else {
-    replayText.textContent = T.winding(index, windings);
+  const text =
+    sequence.length >= 2 && index + 1 < sequence.length
+      ? T.windingPin(index, windings, pinNumber(sequence[index]), pinNumber(sequence[index + 1]))
+      : T.winding(index, windings);
+  if (replayText.textContent !== text) replayText.textContent = text;
+
+  // The toggle's icon and label are rebuilt only when playing flips, not on every tick.
+  if (replayButtonPlaying !== replay.playing) {
+    replayButtonPlaying = replay.playing;
+    setButton(btnReplayToggle, replay.playing ? 'player-pause' : 'player-play', replay.playing ? T.pause : T.play);
   }
-  setButton(btnReplayToggle, replay.playing ? 'player-pause' : 'player-play', replay.playing ? T.pause : T.play);
 }
 
 function enterReplay(): void {
@@ -839,6 +907,8 @@ function enterReplay(): void {
   replay.elapsed = 0;
   replay.index = 0;
   replay.lastTs = 0;
+  replay.drawnIndex = -1;
+  replayButtonPlaying = null;
   syncReplaySpeedRadios();
   toolbarMain.hidden = true;
   toolbarReplay.hidden = false;
@@ -852,6 +922,7 @@ function exitReplay(): void {
   if (!replay.active) return;
   replay.active = false;
   replay.playing = false;
+  replay.drawnIndex = -1;
   stopReplayLoop();
   toolbarReplay.hidden = true;
   toolbarMain.hidden = false;
@@ -892,7 +963,7 @@ function setReplaySpeed(value: string): void {
     replay.lastTs = 0;
   }
   updateReplayUi();
-  drawReplay();
+  drawReplay(true); // a speed change always repaints (instant jumps to the last winding)
   if (replay.playing) startReplayLoop();
 }
 
@@ -1212,6 +1283,7 @@ async function loadPhoto(file: File): Promise<void> {
     setPhotoPreview(file);
     state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
     state.photoDarkness = state.darkness;
+    state.photoSource = img;
     setGhostSource(img); // R14: the ghost is the decoded photo
     state.phase = 'photo';
     state.sequence = [];

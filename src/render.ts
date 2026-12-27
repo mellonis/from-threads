@@ -133,8 +133,7 @@ export function drawArtwork(
     ctx.clip();
     ctx.globalAlpha = spec.ghost.alpha;
     ctx.drawImage(spec.ghost.image, cx - r, cy - r, 2 * r, 2 * r);
-    ctx.restore();
-    ctx.globalAlpha = 1;
+    ctx.restore(); // also restores globalAlpha (1, set at the top of drawArtwork)
   }
 
   // Chords sequence[0] → sequence[1] → … → sequence[upto + 1], one path, one stroke.
