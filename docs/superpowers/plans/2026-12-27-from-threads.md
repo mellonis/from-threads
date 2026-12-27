@@ -996,39 +996,47 @@ describe('solver client', () => {
 
 ---
 
-### Task 8: Output text — pin numbers, pins used, sequence line and `.txt`
+### Task 8: Output text — pin numbers, pins used, sequence line, winding direction and `.txt`
 
 **Files:**
 - Create: `src/sequence.ts`, `tests/sequence.test.ts`
 
 **Interfaces:**
-- Consumes: nothing (pure).
+- Consumes: `pinPosition` from `./geometry` (for the winding direction at each pin).
 - Produces:
 
 ```ts
 export function pinNumber(index: number): number;                       // index + 1
 export function pinsUsedCount(sequence: number[]): number;              // distinct pins; [] → 0
 export function sequenceLine(sequence: number[], max = 7): string;      // "1 → 47 → 112" ; longer: first max + " → … 201 pins" ; [] → "—"
-export function sequenceText(sequence: number[], pins: number): string; // the .txt export
+export type Turn = 'cw' | 'ccw' | 'none';                               // how the thread is wrapped around the pin
+export function pinTurns(sequence: number[], pins: number): Turn[];     // one per sequence position
+export interface SequenceTextOptions { turns?: boolean }               // default true (ruled R9)
+export function sequenceText(sequence: number[], pins: number, opts?: SequenceTextOptions): string; // the .txt export
+export function turnMark(turn: Turn): string;                           // 'cw' → '', 'ccw' → '↺', 'none' → ''
 ```
 
-`sequenceText` format (exact — ruled R7, the person's pick: numbered rows of 10 pins, `1: 3, 47, 112, …` — bare pin numbers, no `p` prefix):
+**Winding direction (ruled R9, the person's pick).** At a pin `k` the thread arrives from `sequence[k−1]` and leaves to `sequence[k+1]`; the way it turns around the nail is derived from the geometry: with `d1 = P[k] − P[k−1]`, `d2 = P[k+1] − P[k]` in screen coordinates (x right, y down — the coordinates `pinPosition` returns), `cross = d1.x·d2.y − d1.y·d2.x`; `cross > 0` → `'cw'` (clockwise on screen), `cross < 0` → `'ccw'`, `cross === 0` → `'none'`. The first and last positions of the sequence (the knot-on and the knot-off) and every position of a sequence shorter than 3 → `'none'`. The solver is unchanged: the direction is derived at display time.
+Notation: **unmarked = clockwise, `↺` = counter-clockwise** (`turnMark`), e.g. `47` and `47↺`; nothing for `'none'`. The legend line in the text spells it out. The user can switch the marks off (a checkbox in Outputs → `turns: false` gives bare numbers, R9).
+
+`sequenceText` format (exact — ruled R7, the person's pick: numbered rows of 10 pins, `1: 3, 47, 112, …` — bare pin numbers, no `p` prefix; R9 adds the `↺` mark when `opts.turns !== false`):
 
 ```
 From Threads — pin sequence
 Pins: 200 · windings: 11 · pins used: 12 of 200
+Winding: plain = clockwise at the pin, ↺ = counter-clockwise
 
- 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+ 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10↺
  2: 11, 12
 ```
 
-— header lines, one blank line, then rows of at most 10 pins. Each row is `String(row).padStart(width) + ': ' + items.join(', ')` where `row` is 1-based, `width = String(rows).length` (the number of rows — so 2 rows → width 1, 21 rows → width 2 and row 1 prints as ` 1: `), and each item is `String(pinNumber(seq[k]))` (1-based, bare). For an empty sequence: the two header lines only (`windings: 0 · pins used: 0 of 200`), no list. Rows joined by `\n`.
+— header lines, then (only when `opts.turns !== false` and `sequence.length >= 3`) the one `Winding: …` legend line, one blank line, then rows of at most 10 pins. Each row is `String(row).padStart(width) + ': ' + items.join(', ')` where `row` is 1-based, `width = String(rows).length` (the number of rows — so 2 rows → width 1, 21 rows → width 2 and row 1 prints as ` 1: `), and each item is `String(pinNumber(seq[k])) + turnMark(turns[k])`. For an empty sequence: the two header lines only (`windings: 0 · pins used: 0 of 200`, no legend, no list). Rows joined by `\n`.
 
 - [ ] **Step 1: Write the failing test** `tests/sequence.test.ts`
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { pinNumber, pinsUsedCount, sequenceLine, sequenceText } from '../src/sequence';
+import { pinNumber, pinsUsedCount, sequenceLine, pinTurns, turnMark, sequenceText } from '../src/sequence';
 
 describe('sequence output', () => {
   it('shows 1-based pin numbers', () => {
@@ -1051,27 +1059,58 @@ describe('sequence output', () => {
     expect(sequenceLine(seq)).toBe('1 → 2 → 3 → 4 → 5 → 6 → 7 → … 10 pins');
   });
 
-  it('writes the .txt export as numbered rows of 10 bare pin numbers', () => {
+  it('derives the winding direction at each pin from the chord geometry', () => {
+    // N = 4: pins at top (0), right (1), bottom (2), left (3) — walking 0→1→2 is clockwise at pin 1
+    expect(pinTurns([0, 1, 2], 4)).toEqual(['none', 'cw', 'none']);
+    expect(pinTurns([0, 3, 2], 4)).toEqual(['none', 'ccw', 'none']);
+    // ends are knots; short sequences have no turn
+    expect(pinTurns([0, 1], 4)).toEqual(['none', 'none']);
+    expect(pinTurns([7], 4)).toEqual(['none']);
+    expect(pinTurns([], 4)).toEqual([]);
+    // reversing a path flips every turn
+    expect(pinTurns([2, 1, 0], 4)).toEqual(['none', 'ccw', 'none']);
+    expect(turnMark('cw')).toBe('');
+    expect(turnMark('ccw')).toBe('↺');
+    expect(turnMark('none')).toBe('');
+  });
+
+  it('writes the .txt export as numbered rows of 10 bare pin numbers, with the ↺ mark', () => {
     const seq = Array.from({ length: 12 }, (_, i) => i);
     const text = sequenceText(seq, 200);
     const lines = text.split('\n');
     expect(lines[0]).toBe('From Threads — pin sequence');
     expect(lines[1]).toBe('Pins: 200 · windings: 11 · pins used: 12 of 200');
+    expect(lines[2]).toBe('Winding: plain = clockwise at the pin, ↺ = counter-clockwise');
+    expect(lines[3]).toBe('');
+    expect(lines[4].startsWith('1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10')).toBe(true);
+    expect(lines[5]).toBe('2: 11, 12');
+    expect(lines.length).toBe(6);
+  });
+
+  it('turns can be switched off — bare numbers, no legend line', () => {
+    const seq = Array.from({ length: 12 }, (_, i) => i);
+    const lines = sequenceText(seq, 200, { turns: false }).split('\n');
     expect(lines[2]).toBe('');
     expect(lines[3]).toBe('1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10');
     expect(lines[4]).toBe('2: 11, 12');
-    expect(lines.length).toBe(5);
+    expect(lines.some((l) => l.startsWith('Winding:'))).toBe(false);
+  });
+
+  it('marks a counter-clockwise turn with ↺ in the rows', () => {
+    const text = sequenceText([0, 3, 2], 4);   // 1, 4, 3 — ccw at pin 4
+    expect(text).toContain('1: 1, 4↺, 3');
   });
 
   it('pads the row number to the width of the last row (21 rows → width 2)', () => {
     const seq = Array.from({ length: 201 }, (_, i) => i);
     const lines = sequenceText(seq, 200).split('\n');
-    expect(lines[3]).toBe(' 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10');
-    expect(lines[4].startsWith(' 2: 11, ')).toBe(true);
+    expect(lines[2]).toBe('Winding: plain = clockwise at the pin, ↺ = counter-clockwise');
+    expect(lines[4].startsWith(' 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10')).toBe(true);
+    expect(lines[5].startsWith(' 2: 11, ')).toBe(true);
     expect(lines[lines.length - 1]).toBe('21: 201');
   });
 
-  it('writes a coherent header for an empty sequence, with no list', () => {
+  it('writes a coherent header for an empty sequence, with no legend and no list', () => {
     const text = sequenceText([], 200);
     expect(text).toBe('From Threads — pin sequence\nPins: 200 · windings: 0 · pins used: 0 of 200');
   });
@@ -1080,11 +1119,11 @@ describe('sequence output', () => {
 
 - [ ] **Step 2: Run it and see it fail** — `npx vitest run tests/sequence.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement `src/sequence.ts`**.
+- [ ] **Step 3: Implement `src/sequence.ts`** per the interfaces and the format above (import `pinPosition` from `./geometry`).
 
 - [ ] **Step 4: Run the test** — `npx vitest run tests/sequence.test.ts` → PASS.
 
-- [ ] **Step 5: Commit** — `git add src/sequence.ts tests/sequence.test.ts && git commit -m "feat: pin-sequence output text"`
+- [ ] **Step 5: Commit** — `git add src/sequence.ts tests/sequence.test.ts && git commit -m "feat: pin-sequence output text with per-pin winding direction"`
 
 ---
 
@@ -1294,15 +1333,15 @@ describe('replayIndex', () => {
 - Create: `src/sheet.ts`, `tests/sheet.test.ts`
 
 **Interfaces:**
-- Consumes: `pinPosition` (`./geometry`), `pinNumber` (`./sequence`), `threadLength`, `formatLength`, `diameterUnit` (`./units`), `sequenceStats` (`./solver`), `Unit` (`./types`).
+- Consumes: `pinPosition` (`./geometry`), `pinNumber`, `pinTurns`, `turnMark` (`./sequence`), `threadLength`, `formatLength`, `diameterUnit` (`./units`), `sequenceStats` (`./solver`), `Unit` (`./types`).
 - Produces:
 
 ```ts
-export interface SheetOptions { sequence: number[]; pins: number; diameter: number; unit: Unit }
+export interface SheetOptions { sequence: number[]; pins: number; diameter: number; unit: Unit; turns?: boolean }  // turns default true (R9)
 export function patternSheetHtml(opts: SheetOptions): string;   // a complete standalone HTML document for printing
 ```
 
-The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` grid of rows of 10 pins — the same rows as `sequenceText` (bare pin numbers: `1: 1, 2, … 10`), one `<div>` per row. Empty sequence → paragraph "No windings — the board is empty.".
+The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` grid of rows of 10 pins — the same rows as `sequenceText` (bare pin numbers: `1: 1, 2, … 10`, with the `↺` mark after a counter-clockwise pin using `pinTurns`/`turnMark` when `turns !== false`), one `<div>` per row, preceded by the same legend line `Winding: plain = clockwise at the pin, ↺ = counter-clockwise` when turns are on and the sequence has ≥ 3 pins. Empty sequence → paragraph "No windings — the board is empty.".
 
 - [ ] **Step 1: Write the failing test** `tests/sheet.test.ts`
 
@@ -1448,6 +1487,7 @@ const settings = {
 - Refine button: if `state.sequence?.length` → `client.refine(state.sequence, state.darkness, settings.pins, 1)` with `onProgress` → overlay `Refining… done / total`, and a `Stop` button that is visible while refining and calls `client.cancel()` (sequence stays). On result → `state.solver = 'refine'`, replace `state.sequence`, redraw. Any settings change → back to Greedy (`client.solve`).
 - Units segmented control: on change → `settings.unit = …`, update the diameter input to `shownDiameter(settings.diameter, settings.diameterUnit, settings.unit)`, update the unit label and re-render outputs (length in the new unit). Editing the diameter stores it in the unit shown at that moment (`settings.diameter = v; settings.diameterUnit = settings.unit`).
 - Disabled states per the mockup: `Save PNG`, `Show process`, `Copy`, `Download .txt`, `Print pattern sheet` are disabled until a sequence with ≥ 1 chord exists.
+- **Winding direction toggle** (R9): a checkbox in the Outputs panel next to the Pin sequence heading — `Winding direction ↺` (id `turns-toggle`, default **on**). It feeds `SequenceTextOptions.turns` for Copy / Download .txt, `SheetOptions.turns` for the pattern sheet, and the sheet PNG. Off → bare numbers, no legend line. It does not change the artwork or the solver. `settings.turns` is a boolean state field.
 
 **Verification** (no automated UI test in this repo): `npm run typecheck`, `npm test`, `npm run build` must pass; then `npm run dev` and check by hand in the browser: a photo solves, sliders/colour/units update the artwork and the outputs.
 
@@ -1485,10 +1525,10 @@ Concretely in `main.ts`:
 
 **Exports**:
 - **Save PNG**: `const px = exportPixelSize(shownDiameter(settings.diameter, settings.diameterUnit, settings.unit), settings.unit)`; an offscreen canvas of `px × px`; `drawArtwork(ctx, px, {...spec, showNumbers: false})`; `canvas.toBlob('image/png')` → `arrayBuffer()` → `withDpi(new Uint8Array(buf), 300)` → download as `from-threads-artwork.png`.
-- **Copy**: `navigator.clipboard.writeText(sequenceText(seq, settings.pins))`, button text `Copied` for 1.5 s.
-- **Download .txt**: Blob of `sequenceText(...)`, download `from-threads-pin-sequence.txt`.
+- **Copy**: `navigator.clipboard.writeText(sequenceText(seq, settings.pins, { turns: settings.turns }))`, button text `Copied` for 1.5 s.
+- **Download .txt**: Blob of `sequenceText(seq, settings.pins, { turns: settings.turns })`, download `from-threads-pin-sequence.txt`.
 - **Sheet PNG**: same export as Save PNG but `showNumbers: true` (the numbered board at 300 dpi), saved as `from-threads-pattern-sheet.png` — print it beside the sequence list.
-- **Print pattern sheet**: open a new window (`window.open('', '_blank')`), write `patternSheetHtml({ sequence, pins, diameter: shownDiameter(...), unit: settings.unit })`, call `print()` after load; if the popup is blocked, fall back to an invisible iframe with `srcdoc` and `contentWindow.print()`.
+- **Print pattern sheet**: open a new window (`window.open('', '_blank')`), write `patternSheetHtml({ sequence, pins, diameter: shownDiameter(...), unit: settings.unit, turns: settings.turns })`, call `print()` after load; if the popup is blocked, fall back to an invisible iframe with `srcdoc` and `contentWindow.print()`.
 - While live, exports act on the sequence currently shown (the latest completed solve).
 
 **Verification**: `npm run typecheck && npm test && npm run build` → green; `npm run dev` → by hand: camera opens, live artwork follows the stream, **Use frame** freezes the output while the preview keeps moving, **Go live** resumes; Show process replays; PNG/`.txt`/pattern sheet work.
