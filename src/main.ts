@@ -9,7 +9,7 @@
 
 import './styles.css';
 
-import { defaultMirror, startCamera } from './camera';
+import { startCamera } from './camera';
 import type { CameraHandle } from './camera';
 import { ICONS } from './icons';
 import { captureFrame, decodeFile } from './image';
@@ -64,7 +64,7 @@ const settings = {
   thread: '#000000',
   board: '#f8f8f6',
   overlay: true,
-  mirror: false,
+  mirror: true, // R16: the camera is mirrored by default (preview and capture)
   turns: true,
   ghost: false, // Source ghost: draw the picture the sequence came from under the threads (R14)
 };
@@ -643,8 +643,7 @@ async function openCamera(): Promise<void> {
     const handle = await startCamera(video);
     cameraStarting = false;
     camera = handle;
-    // A front camera is mirrored by default; the checkbox follows the device.
-    settings.mirror = defaultMirror(handle.facing);
+    // R16: mirroring is the person's setting (on by default) — the device does not override it.
     mirrorToggle.checked = settings.mirror;
     mirrorState.textContent = settings.mirror ? T.on : T.off;
     applyMirror();
