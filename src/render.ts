@@ -180,7 +180,7 @@ export function drawArtwork(
  * One replay frame: the artwork wound to `index`, the current chord
  * `sequence[index] → sequence[index+1]` in the accent colour at twice the
  * thread width, and the pin it reaches (`sequence[index + 1]`) ringed.
- * Pin numbers and the source ghost are hidden during replay.
+ * The source ghost is hidden during replay; pin numbers follow `spec.showNumbers` (the overlay toggle).
  */
 export function drawReplayFrame(
   ctx: CanvasRenderingContext2D,
