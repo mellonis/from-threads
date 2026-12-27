@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_DIAMETER, diameterUnit, lengthUnit, convertDiameter, shownDiameter,
-  clampDiameter, threadLength, formatLength,
+  clampDiameter, threadLength, formatLength, pinsRange,
 } from '../src/units';
 
 describe('units', () => {
@@ -37,6 +37,25 @@ describe('units', () => {
     expect(clampDiameter(100, 'metric')).toBe(100);
     expect(clampDiameter(41, 'imperial')).toBe(40);
     expect(clampDiameter(40, 'imperial')).toBe(40);
+  });
+
+  it('derives the pin range from the board diameter in mm (R24)', () => {
+    expect(pinsRange(50)).toEqual({ min: 12, max: 78 });     // 5 cm
+    expect(pinsRange(100)).toEqual({ min: 13, max: 157 });   // 10 cm
+    expect(pinsRange(200)).toEqual({ min: 26, max: 314 });   // 20 cm
+    expect(pinsRange(300)).toEqual({ min: 38, max: 400 });   // 30 cm
+    expect(pinsRange(500)).toEqual({ min: 63, max: 400 });   // 50 cm
+    expect(pinsRange(1000)).toEqual({ min: 126, max: 400 }); // 100 cm
+    expect(pinsRange(304.8)).toEqual({ min: 39, max: 400 }); // 12 in
+  });
+
+  it('handles a rounded displayed diameter and unusable inputs in the pin range', () => {
+    expect(pinsRange(299.72)).toEqual({ min: 38, max: 400 }); // 30 cm shown as 11.8 in
+    expect(pinsRange(10)).toEqual({ min: 12, max: 15 });      // 1 cm: the floor wins
+    expect(pinsRange(0)).toEqual({ min: 12, max: 400 });
+    expect(pinsRange(-5)).toEqual({ min: 12, max: 400 });
+    expect(pinsRange(NaN)).toEqual({ min: 12, max: 400 });
+    expect(pinsRange(Infinity)).toEqual({ min: 12, max: 400 });
   });
 
   it('applies the thread-length allowance rule in metric', () => {

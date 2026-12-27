@@ -73,6 +73,9 @@ export const T = {
   pinSequence: 'Pin sequence',
   windingDirection: 'Winding ↺',
   diameterHint: (min: number, max: number, unit: string) => `${min}–${max} ${unit}`,
+  // R24: the Pins row's hint — the range the current board allows, e.g. "38–400 for 30 cm"
+  pinsRangeHint: (min: number, max: number, diameter: number, unit: string) =>
+    `${min}–${max} for ${diameter} ${unit}`,
   noValue: '—',
   approx: '≈',
   ofPins: (pins: number) => `of ${pins}`,

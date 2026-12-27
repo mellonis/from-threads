@@ -52,6 +52,24 @@ export function clampDiameter(value: number, unit: Unit): number {
   return Math.min(value, MAX_DIAMETER[unit]);
 }
 
+/** The pin count range for a board: at least 12, at most 400. */
+export const PINS_MIN = 12;
+export const PINS_MAX = 400;
+
+/**
+ * R24: the pin count range for a board of `diameterMm` millimetres.
+ * Pin spacing around the rim is s = π·D / N: no wider than 25 mm (min count),
+ * no tighter than 2 mm (max count). Both bounds clamp to 12..400; a non-finite
+ * or non-positive diameter falls back to the full 12..400 range. `min <= max` always.
+ */
+export function pinsRange(diameterMm: number): { min: number; max: number } {
+  if (!Number.isFinite(diameterMm) || diameterMm <= 0) return { min: PINS_MIN, max: PINS_MAX };
+  const circumference = Math.PI * diameterMm;
+  const min = Math.min(PINS_MAX, Math.max(PINS_MIN, Math.ceil(circumference / 25)));
+  const max = Math.max(min, Math.min(PINS_MAX, Math.floor(circumference / 2)));
+  return { min, max };
+}
+
 export interface LengthAllowance {
   wound: number;
   tails: number;

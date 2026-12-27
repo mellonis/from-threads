@@ -23,14 +23,10 @@ import { patternSheetHtml } from './sheet';
 import { REFINE_ITERATIONS, sequenceStats, windingsBudget } from './solver';
 import type { SequenceStats } from './solver';
 import { T } from './strings';
-import { DEFAULT_DIAMETER, MAX_DIAMETER, MIN_DIAMETER, clampDiameter, diameterUnit, formatLength, shownDiameter, threadLength } from './units';
+import { DEFAULT_DIAMETER, MAX_DIAMETER, MIN_DIAMETER, clampDiameter, diameterUnit, formatLength, pinsRange, shownDiameter, threadLength } from './units';
 import type { LengthAllowance } from './units';
 import type { DarknessMap, Unit } from './types';
 import { createSolverClient } from './worker-client';
-
-/** Pin count bounds (design spec: 12–400). */
-const PINS_MIN = 12;
-const PINS_MAX = 400;
 
 /** Settings changes settle for this long before the board is solved again. */
 const RESOLVE_DELAY_MS = 120;
@@ -184,7 +180,8 @@ const turnsToggle = byId<HTMLInputElement>('turns-toggle');
 const diameterInput = byId<HTMLInputElement>('diameter-input');
 const diameterUnitEl = byId<HTMLSpanElement>('diameter-unit');
 const diameterHint = byId<HTMLSpanElement>('diameter-hint');
-const pinsRange = byId<HTMLInputElement>('pins-range');
+const pinsHint = byId<HTMLSpanElement>('pins-hint');
+const pinsRangeInput = byId<HTMLInputElement>('pins-range');
 const pinsNum = byId<HTMLInputElement>('pins-num');
 const threadColourInput = byId<HTMLInputElement>('thread-colour');
 const threadHex = byId<HTMLElement>('thread-hex');
@@ -522,6 +519,11 @@ function hasChords(): boolean {
 /** The board diameter in the unit shown (rounded, drift-free). */
 function displayDiameter(): number {
   return shownDiameter(settings.diameter, settings.diameterUnit, settings.unit);
+}
+
+/** The board diameter in millimetres (R24): cm × 10, inches × 25.4. */
+function displayDiameterMm(): number {
+  return displayDiameter() * (settings.unit === 'metric' ? 10 : 25.4);
 }
 
 /**
@@ -1487,8 +1489,7 @@ function applySettingsToInputs(): void {
   diameterUnitEl.textContent = diameterUnit(settings.unit);
   diameterHint.textContent = T.diameterHint(MIN_DIAMETER[settings.unit], MAX_DIAMETER[settings.unit], diameterUnit(settings.unit));
 
-  pinsRange.value = String(settings.pins);
-  pinsNum.value = String(settings.pins);
+  syncPinsRange(); // R24: the pin range follows the board size
 
   threadColourInput.value = settings.thread;
   threadHex.textContent = settings.thread;
@@ -1521,6 +1522,7 @@ function applySettingsToInputs(): void {
 function commitDiameter(value: number): void {
   settings.diameter = value;
   settings.diameterUnit = settings.unit;
+  syncPinsRange(); // R24: the pin range follows the board size
   drawNow(); // thread width follows the board's physical diameter
   updateOutputs();
 }
@@ -1545,10 +1547,38 @@ function onDiameterCommit(): void {
   if (changed) commitDiameter(value);
 }
 
+/** R24: the pin range for the board as shown (spacing 2–25 mm around the rim). */
+function currentPinsRange(): { min: number; max: number } {
+  return pinsRange(displayDiameterMm());
+}
+
+/**
+ * R24: apply the pin range for the displayed board size — min/max on the slider
+ * and the number input, the hint text — and clamp `settings.pins` into it.
+ * Callers redraw and update outputs; a clamped count reschedules the solve.
+ */
+function syncPinsRange(): void {
+  const { min, max } = currentPinsRange();
+  pinsRangeInput.min = String(min);
+  pinsRangeInput.max = String(max);
+  pinsNum.min = String(min);
+  pinsNum.max = String(max);
+  pinsHint.textContent = T.pinsRangeHint(min, max, displayDiameter(), diameterUnit(settings.unit));
+
+  const clamped = Math.min(max, Math.max(min, settings.pins));
+  if (clamped !== settings.pins) {
+    settings.pins = clamped;
+    reschedule(); // the pin count is part of the solve
+  }
+  pinsRangeInput.value = String(settings.pins);
+  if (pinsNum.value !== String(settings.pins)) pinsNum.value = String(settings.pins);
+}
+
 function setPins(next: number): void {
   if (!Number.isFinite(next)) return;
-  const value = Math.min(PINS_MAX, Math.max(PINS_MIN, Math.round(next)));
-  pinsRange.value = String(value);
+  const { min, max } = currentPinsRange();
+  const value = Math.min(max, Math.max(min, Math.round(next)));
+  pinsRangeInput.value = String(value);
   if (pinsNum.value !== String(value)) pinsNum.value = String(value);
   if (value === settings.pins) return;
   settings.pins = value;
@@ -1561,11 +1591,12 @@ function onPinsNumberInput(): void {
   const raw = pinsNum.value.trim();
   if (raw === '') return;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < PINS_MIN || value > PINS_MAX) return;
+  const { min, max } = currentPinsRange();
+  if (!Number.isFinite(value) || value < min || value > max) return;
   setPins(value);
 }
 
-/** On change/blur: clamp into 12–400 (an empty or unusable field keeps the current count). */
+/** On change/blur: clamp into the board's pin range (an empty or unusable field keeps the current count). */
 function onPinsNumberCommit(): void {
   const raw = pinsNum.value.trim();
   const parsed = raw === '' ? NaN : Number(raw);
@@ -1854,7 +1885,7 @@ diameterInput.addEventListener('input', onDiameterInput);
 diameterInput.addEventListener('change', onDiameterCommit);
 diameterInput.addEventListener('blur', onDiameterCommit);
 
-pinsRange.addEventListener('input', () => setPins(Number(pinsRange.value)));
+pinsRangeInput.addEventListener('input', () => setPins(Number(pinsRangeInput.value)));
 pinsNum.addEventListener('input', onPinsNumberInput);
 pinsNum.addEventListener('change', onPinsNumberCommit);
 pinsNum.addEventListener('blur', onPinsNumberCommit);
