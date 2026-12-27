@@ -1,1 +1,202 @@
-<html lang="en"><head><meta charset="utf-8"><title>From Threads</title><script type="module" src="/src/main.ts"></script></head><body></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>From Threads — photo string art</title>
+  <link rel="stylesheet" href="/fonts/literata.css">
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">From Threads <span>photo string art</span></div>
+      <div class="tabs" role="tablist" aria-label="Source">
+        <button class="tab" role="tab" id="tab-camera" aria-controls="camera-body" aria-selected="false" tabindex="-1"><span class="ic" data-icon="camera"></span>Camera</button>
+        <button class="tab on" role="tab" id="tab-photo" aria-controls="photo-body" aria-selected="true" tabindex="0">Photo</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <aside class="side">
+        <section class="panel" aria-labelledby="source-title">
+          <h2 class="ptitle" id="source-title">Source</h2>
+
+          <div id="camera-body" role="tabpanel" aria-labelledby="tab-camera" hidden>
+            <div class="preview cam" id="camera-preview">
+              <div class="cam-label"><span class="rec"></span><span id="camera-label">camera off</span></div>
+              <div class="cam-face"></div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="btn-start-camera" disabled><span class="ic" data-icon="camera"></span>Start camera</button>
+              <button class="btn" id="btn-camera-choose"><span class="ic" data-icon="photo"></span>Choose photo…</button>
+            </div>
+            <div class="f mirror-row">
+              <label for="mirror-toggle">Mirror camera</label>
+              <span class="ctl">
+                <input type="checkbox" id="mirror-toggle">
+                <span class="meta" id="mirror-state">off</span>
+              </span>
+            </div>
+          </div>
+
+          <div id="photo-body" role="tabpanel" aria-labelledby="tab-photo">
+            <div class="placeholder" id="photo-placeholder">
+              <b>No photo yet</b>
+              Choose a photo from disk, or drop one anywhere on the page.
+            </div>
+            <div class="preview photo" id="photo-preview" hidden>
+              <img id="photo-thumb" alt="">
+              <div class="cam-label"><span class="rec"></span><span id="photo-name"></span></div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="btn-choose"><span class="ic" data-icon="photo"></span>Choose photo…</button>
+              <button class="btn primary" id="btn-wind" hidden>Wind this photo</button>
+              <button class="btn" id="btn-change" hidden><span class="ic" data-icon="photo"></span>Change…</button>
+              <span class="grow"></span>
+              <span class="meta" id="photo-meta" hidden></span>
+            </div>
+          </div>
+
+          <input type="file" id="file-input" accept="image/*" hidden>
+          <div class="msg" id="source-error" role="alert" hidden></div>
+        </section>
+
+        <section class="panel" aria-labelledby="settings-title">
+          <h2 class="ptitle" id="settings-title">Settings</h2>
+
+          <div class="f">
+            <span class="flabel"><label for="diameter-input">Diameter</label> <span class="hint" id="diameter-hint">1–100 cm</span></span>
+            <span class="ctl">
+              <input class="num" id="diameter-input" type="number" inputmode="decimal" min="1" max="100" step="0.1" value="30">
+              <span class="unit" id="diameter-unit">cm</span>
+            </span>
+          </div>
+
+          <div class="f">
+            <label for="pins-range">Pins</label>
+            <span class="ctl">
+              <input type="range" id="pins-range" min="12" max="400" step="1" value="200">
+              <input class="num" id="pins-num" type="number" inputmode="numeric" min="12" max="400" step="1" value="200" aria-label="Pins">
+            </span>
+          </div>
+
+          <div class="f">
+            <label for="thread-colour">Thread colour</label>
+            <span class="ctl">
+              <input type="color" id="thread-colour" value="#000000">
+              <code id="thread-hex">#000000</code>
+            </span>
+          </div>
+
+          <div class="f">
+            <label for="board-colour">Board colour</label>
+            <span class="ctl">
+              <input type="color" id="board-colour" value="#f8f8f6">
+              <code id="board-hex">#f8f8f6</code>
+            </span>
+          </div>
+
+          <div class="f">
+            <label for="density-range">Thread density</label>
+            <span class="ctl">
+              <input type="range" id="density-range" min="0" max="100" step="1" value="50" aria-valuetext="50%">
+              <b id="density-val">50%</b>
+            </span>
+          </div>
+
+          <div class="f">
+            <span id="solver-label">Solver</span>
+            <span class="ctl">
+              <span class="seg" role="radiogroup" aria-labelledby="solver-label">
+                <label><input type="radio" name="solver" value="greedy" checked><span>Greedy</span></label>
+                <label><input type="radio" name="solver" value="refine"><span>Refine</span></label>
+              </span>
+              <button class="btn" id="btn-refine" disabled><span class="ic" data-icon="refresh"></span>Refine</button>
+              <button class="btn" id="btn-stop" hidden><span class="ic" data-icon="player-stop"></span>Stop</button>
+            </span>
+          </div>
+
+          <div class="f">
+            <span id="units-label">Units</span>
+            <span class="ctl">
+              <span class="seg" role="radiogroup" aria-labelledby="units-label">
+                <label><input type="radio" name="units" value="metric" checked><span>Metric</span></label>
+                <label><input type="radio" name="units" value="imperial"><span>Imperial</span></label>
+              </span>
+            </span>
+          </div>
+
+          <div class="f">
+            <label for="overlay-toggle">Pin numbers</label>
+            <span class="ctl">
+              <input type="checkbox" id="overlay-toggle" checked>
+              <span class="meta" id="overlay-state">overlay on</span>
+            </span>
+          </div>
+        </section>
+      </aside>
+
+      <div class="main">
+        <section class="panel" aria-labelledby="artwork-title">
+          <h2 class="ptitle" id="artwork-title">Artwork
+            <span class="live-mark" id="live-mark" hidden><span class="rec"></span><span id="live-mark-text">live</span></span>
+          </h2>
+          <div class="stage" id="stage">
+            <div class="dash" id="stage-empty">
+              <b>Your artwork will appear here</b>
+              <small>Choose a photo to start.</small>
+            </div>
+            <canvas class="art" id="artwork" role="img" aria-label="Artwork" hidden></canvas>
+            <div class="overlay" id="busy" hidden>
+              <progress id="busy-progress" max="1" value="0" aria-label="Progress"></progress>
+              <div class="ptxt" id="busy-status" role="status" aria-live="polite">
+                <span id="busy-label">Solving…</span>
+                <span><b id="busy-done">0</b> / <span id="busy-total">0</span></span>
+              </div>
+            </div>
+          </div>
+          <div class="toolbar">
+            <button class="btn" id="btn-process" disabled><span class="ic" data-icon="player-play"></span>Show process</button>
+            <span class="grow"></span>
+            <button class="btn" id="btn-save-png" disabled>Save PNG · 300 dpi</button>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="outputs-title">
+          <h2 class="ptitle" id="outputs-title">Outputs</h2>
+          <div class="outs">
+            <div class="out">
+              <div class="k">Thread length</div>
+              <div class="v dim" id="out-length">—</div>
+              <div class="s" id="out-length-sub">wound + tails + 5% reserve</div>
+            </div>
+            <div class="out">
+              <div class="k">Windings</div>
+              <div class="v dim" id="out-windings">—</div>
+              <div class="s" id="out-windings-sub">of the density budget</div>
+            </div>
+            <div class="out">
+              <div class="k">Pins used</div>
+              <div class="v dim" id="out-pins"><span id="out-pins-k">—</span> <span class="of" id="out-pins-n"></span></div>
+              <div class="s" id="out-pins-sub">distinct pins of 200</div>
+            </div>
+          </div>
+          <div class="seq">
+            <div class="k seqk"><span>Pin sequence</span><label class="turns" for="turns-toggle"><input type="checkbox" id="turns-toggle" checked> Winding ↺</label></div>
+            <div class="seqline" id="seqline">—</div>
+            <div class="row">
+              <button class="btn" id="btn-copy" disabled><span class="ic" data-icon="copy"></span>Copy</button>
+              <button class="btn" id="btn-txt" disabled><span class="ic" data-icon="download"></span>Download .txt</button>
+              <span class="grow"></span>
+              <button class="btn" id="btn-sheet" disabled><span class="ic" data-icon="printer"></span>Print pattern sheet</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="drop-hint" id="drop-hint" hidden><span>Drop the photo to wind it</span></div>
+</body>
+</html>
