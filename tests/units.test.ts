@@ -32,6 +32,13 @@ describe('units', () => {
     expect(clampDiameter(0.5, 'imperial')).toBe(0.5);
   });
 
+  it('clamps a diameter above the maximum down to the maximum', () => {
+    expect(clampDiameter(150, 'metric')).toBe(100);
+    expect(clampDiameter(100, 'metric')).toBe(100);
+    expect(clampDiameter(41, 'imperial')).toBe(40);
+    expect(clampDiameter(40, 'imperial')).toBe(40);
+  });
+
   it('applies the thread-length allowance rule in metric', () => {
     const a = threadLength(3820, 'metric'); // 3820 cm wound = 38.2 m
     expect(a.wound).toBeCloseTo(38.2);

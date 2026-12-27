@@ -6,8 +6,11 @@ const CM_PER_IN = 2.54;
 /** Default diameter per unit: 30 cm metric, 12 in imperial. */
 export const DEFAULT_DIAMETER: Record<Unit, number> = { metric: 30, imperial: 12 };
 
-/** Smallest diameter accepted per unit: 1 cm metric, 0.5 in imperial. */
-const MIN_DIAMETER: Record<Unit, number> = { metric: 1, imperial: 0.5 };
+/** Smallest accepted diameter per unit: 1 cm metric, 0.5 in imperial. Below this → the unit default. */
+export const MIN_DIAMETER: Record<Unit, number> = { metric: 1, imperial: 0.5 };
+
+/** Largest accepted diameter per unit: 100 cm metric, 40 in imperial. Above this → the maximum. */
+export const MAX_DIAMETER: Record<Unit, number> = { metric: 100, imperial: 40 };
 
 /** Thread tails per unit: 2 × 25 cm = 0.5 m metric, 2 × 10 in = 20/12 ft imperial. */
 const TAILS: Record<Unit, number> = { metric: 0.5, imperial: 20 / 12 };
@@ -38,10 +41,15 @@ export function shownDiameter(value: number, stored: Unit, show: Unit): number {
   return Math.round(convertDiameter(value, stored, show) * 10) / 10;
 }
 
-/** A finite diameter at or above the unit minimum, else the unit default. */
+/**
+ * Clamp a diameter to the unit's accepted range: MIN_DIAMETER..MAX_DIAMETER
+ * (1..100 cm metric, 0.5..40 in imperial).
+ * Non-finite, non-positive or below-minimum values fall back to DEFAULT_DIAMETER[unit];
+ * values above the maximum clamp to MAX_DIAMETER[unit].
+ */
 export function clampDiameter(value: number, unit: Unit): number {
   if (!Number.isFinite(value) || value < MIN_DIAMETER[unit]) return DEFAULT_DIAMETER[unit];
-  return value;
+  return Math.min(value, MAX_DIAMETER[unit]);
 }
 
 export interface LengthAllowance {
