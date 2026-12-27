@@ -499,6 +499,7 @@ input[type='range']:focus-visible {
    to resize. Monochrome (R13): ink ring, black dim. */
 .crop-ring {
   position: absolute;
+  z-index: 1; /* above the video/photo; labels sit above the ring (z-index 2) so the dim never covers them */
   border-radius: 50%;
   border: 1.5px solid var(--ink);
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
@@ -522,10 +523,13 @@ input[type='range']:focus-visible {
   outline-offset: 3px;
 }
 
+/* The handle sits inside the ring's edge, so a crop at the frame's maximum size
+   (the ring flush with the preview box) never has the handle cut by the
+   preview's overflow: hidden. */
 .crop-handle {
   position: absolute;
-  right: -6px;
-  bottom: -6px;
+  right: 2px;
+  bottom: 2px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -549,6 +553,7 @@ input[type='range']:focus-visible {
 
 .cam-label {
   position: absolute;
+  z-index: 2; /* above the crop ring's dim veil, so the chip stays undimmed (R15) */
   top: 8px;
   left: 9px;
   max-width: calc(100% - 18px);

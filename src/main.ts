@@ -293,7 +293,10 @@ function bindCropRing(
   function render(): void {
     const fit = src.fit();
     ring.hidden = fit === null;
-    if (!fit) return;
+    if (!fit) {
+      drag = null; // the source went away mid-drag: end the gesture with it
+      return;
+    }
     const box = cropBox(src.crop(), fit);
     ring.style.left = `${box.left}px`;
     ring.style.top = `${box.top}px`;
@@ -332,6 +335,12 @@ function bindCropRing(
 
   function onMove(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
+    // The source can go away between two moves (a frozen frame, a closed tab, a
+    // hidden ring): the gesture ends here rather than dragging a hidden circle.
+    if (!src.active() || !src.fit()) {
+      endDrag();
+      return;
+    }
     e.preventDefault();
     const fit = drag.fit;
     const rect = boxEl.getBoundingClientRect();
@@ -348,9 +357,26 @@ function bindCropRing(
     render();
   }
 
+  /** End the gesture: drop the drag and, if held, the pointer capture. */
+  function endDrag(): void {
+    if (!drag) return;
+    const id = drag.id;
+    drag = null;
+    try {
+      if (ring.hasPointerCapture(id)) ring.releasePointerCapture(id);
+    } catch {
+      /* the pointer is already gone */
+    }
+  }
+
   function onUp(e: PointerEvent): void {
     if (!drag || e.pointerId !== drag.id) return;
-    if (ring.hasPointerCapture(e.pointerId)) ring.releasePointerCapture(e.pointerId);
+    endDrag();
+  }
+
+  /** Capture can be lost without a pointerup (the element hidden, the pointer cancelled): end the drag. */
+  function onLostCapture(e: PointerEvent): void {
+    if (!drag || e.pointerId !== drag.id) return;
     drag = null;
   }
 
@@ -395,6 +421,7 @@ function bindCropRing(
   ring.addEventListener('pointermove', onMove);
   ring.addEventListener('pointerup', onUp);
   ring.addEventListener('pointercancel', onUp);
+  ring.addEventListener('lostpointercapture', onLostCapture);
   ring.addEventListener('keydown', onKey);
   return { render };
 }
@@ -1529,7 +1556,7 @@ function storeMode(mode: Tab): void {
 function setTab(next: Tab): void {
   const changed = next !== state.tab;
   state.tab = next;
-  storeMode(next); // R17: written on every switch, including a photo user's return to Photo
+  if (changed) storeMode(next); // R17: written on every switch, including a photo user's return to Photo
   for (const name of TABS) {
     const on = name === next;
     tabButtons[name].classList.toggle('on', on);
