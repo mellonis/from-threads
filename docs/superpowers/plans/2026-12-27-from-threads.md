@@ -1583,3 +1583,25 @@ Concretely in `main.ts`:
 - [ ] **Step 4** — commit `feat: crop circle on the camera preview and the photo — generate from the chosen area (R15)`.
 
 **R17 — remember the source mode across a page refresh** (add to this task): the active tab (Camera / Photo) is stored in `localStorage` under the key `from-threads:mode` (`'camera'` | `'photo'`) whenever `setTab` runs, and read at start-up: stored `'camera'` → the Camera tab opens as if clicked (the camera starts, live); stored `'photo'` or nothing → the Photo tab (today's default). The stored value is updated by ticking the Photo tab too, so a photo user never gets the camera at refresh. Storage may throw (private mode / file://) — wrap `getItem`/`setItem` in try/catch, silently falling back to `'photo'`. This is the only persisted state (not the settings, not the photo).
+
+---
+
+### Task 16: Favicons — the FT monogram made of thread (R19)
+
+**Files:**
+- Create: `public/icon.svg`, `public/apple-touch-icon.png` (180), `public/favicon.ico` (16/32/48), `public/icon-32.png`, `public/icon-16.png`, `scripts/make-icons.mjs` (the generator, committed so the icons are reproducible)
+- Modify: `index.html` (`<link rel="icon" href="/icon.svg" type="image/svg+xml">`, `<link rel="icon" href="/favicon.ico" sizes="32x32">`, `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`)
+
+**Design (from the mellonis.ru `icon.svg` convention: 32×32 black rounded square, rx 6, white Literata glyph):**
+- Square: `<rect width="32" height="32" rx="6" fill="#000"/>` — same frame as the site.
+- A ring of pins (small white dots, r ≈ 0.55, on a circle of radius ≈ 11 centred at 16,16; ~24 pins) and **the letters F and T strung as chords** between those pins: each letter stroke is a straight chord between two pins on the ring, the thread is white `#fff` (the board is black) with round caps, width ≈ 1.4 at the 32 viewBox.
+  - F: vertical spine chord on the left (top-left ← bottom-left of the letter area), top bar chord (left → right), middle bar chord (left → a bit shorter right).
+  - T: top bar chord, centre stem chord from the middle of the top bar down.
+  - The chords' endpoints snap to the nearest pin on the ring (so it reads as thread wound between pins, not as a drawn font); pins stay visible as small dots (r 0.5) at both ends.
+- Legible at 16 px: the letters occupy the middle ~60% of the square, stroke width ≥ 1.4 at 32, pure white on black.
+- Rasterise: `scripts/make-icons.mjs` computes the geometry once (same function for the SVG and for the raster), writes `icon.svg`; the PNGs are produced at 4× and downscaled (Node can't draw without a dep — the script writes a small HTML page and the PNGs are made from the SVG with a headless tool: macOS `qlmanage -t -s 180 -o` renders an SVG to PNG; then `sips`/PIL resizes to 180/48/32/16 and packs `favicon.ico`). Builder's call on the exact raster path; the committed outputs are what matter. On a machine without qlmanage, Python PIL can draw the same geometry directly (PIL is installed here — the simplest reliable path: `scripts/make-icons.py` draws the same chords with PIL at 4× supersampling and packs the ico).
+
+**Check**: `icon.svg` valid XML; PNG sizes 180×180, 32×32, 16×16; `favicon.ico` contains 16/32/48; `index.html` links all three; view the 32 px PNG enlarged (and as a real 16 px) to confirm the F and T are readable.
+
+- [ ] **Step 1** — write the generator (geometry → SVG + PNG + ico), run it; commit `feat: FT thread monogram favicons`.
+- [ ] **Step 2** — link the icons in index.html; verify `npm run build` still passes and the dev page serves `/icon.svg`.
