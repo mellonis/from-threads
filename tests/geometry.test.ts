@@ -1,0 +1,83 @@
+import { describe, it, expect } from 'vitest';
+import { pinPosition, chordSteps, chordLength, pairCount, pairIndex, buildCoverage } from '../src/geometry';
+
+// inside the disc the coverage maps to (1 px tolerance for pixel rounding)
+function inside(p: number, size: number): boolean {
+  const x = (p % size) + 0.5 - size / 2, y = Math.floor(p / size) + 0.5 - size / 2;
+  return x * x + y * y <= (size / 2 + 1) * (size / 2 + 1);
+}
+
+describe('geometry', () => {
+  it('places pin 1 at the top and numbers clockwise', () => {
+    const p0 = pinPosition(0, 4);
+    expect(p0.x).toBeCloseTo(0); expect(p0.y).toBeCloseTo(-1);
+    const p1 = pinPosition(1, 4);
+    expect(p1.x).toBeCloseTo(1); expect(p1.y).toBeCloseTo(0);
+    const p3 = pinPosition(3, 4);
+    expect(p3.x).toBeCloseTo(-1); expect(p3.y).toBeCloseTo(0);
+  });
+
+  it('measures chord steps the shortest way round', () => {
+    expect(chordSteps(0, 1, 200)).toBe(1);
+    expect(chordSteps(199, 0, 200)).toBe(1);
+    expect(chordSteps(0, 100, 200)).toBe(100);
+    expect(chordSteps(0, 3, 12)).toBe(3);
+    expect(chordSteps(2, 10, 12)).toBe(4);
+  });
+
+  it('chord length is D * sin(PI * d / N)', () => {
+    expect(chordLength(0, 100, 200, 30)).toBeCloseTo(30);
+    expect(chordLength(0, 1, 200, 30)).toBeCloseTo(30 * Math.sin(Math.PI / 200));
+    expect(chordLength(0, 3, 12, 12)).toBeCloseTo(12 * Math.sin(Math.PI / 4));
+  });
+
+  it('pairIndex covers every unordered pair exactly once, for N = 12, 200, 400', () => {
+    for (const n of [12, 200, 400]) {
+      expect(pairCount(n)).toBe((n * (n - 1)) / 2);
+      const seen = new Uint8Array(pairCount(n));
+      let dup = 0;
+      for (let a = 0; a < n; a++) {
+        for (let b = a + 1; b < n; b++) {
+          const k = pairIndex(a, b, n);
+          if (k < 0 || k >= seen.length) dup += 1000; else { if (seen[k]) dup++; seen[k] = 1; }
+        }
+      }
+      let missing = 0;
+      for (let k = 0; k < seen.length; k++) if (!seen[k]) missing++;
+      expect(dup).toBe(0);
+      expect(missing).toBe(0);
+    }
+  });
+
+  it('coverage: offsets sized right, weights sum to 1, pixels stay inside the board', () => {
+    const cov = buildCoverage(256, 200);
+    const n = pairCount(200);
+    expect(cov.offsets.length).toBe(n + 1);
+    expect(cov.offsets[n]).toBe(cov.pixels.length);
+    // indices stay below pairCount(200) = 19900
+    for (const k of [0, 1, 5000, 10000, n - 1]) {
+      let sum = 0;
+      for (let e = cov.offsets[k]; e < cov.offsets[k + 1]; e++) {
+        sum += cov.weights[e];
+        expect(inside(cov.pixels[e], 256)).toBe(true);
+      }
+      expect(sum).toBeCloseTo(1, 3);
+    }
+  });
+
+  it('a diameter chord covers about size pixels', () => {
+    const cov = buildCoverage(256, 200);
+    const k = pairIndex(0, 100, 200);
+    const distinct = cov.offsets[k + 1] - cov.offsets[k];
+    expect(distinct).toBeGreaterThan(240);
+    expect(distinct).toBeLessThan(300);
+  });
+
+  it('builds coverage at the extremes (N = 12 and N = 400)', () => {
+    const small = buildCoverage(256, 12);
+    expect(small.offsets.length).toBe(pairCount(12) + 1);
+    const big = buildCoverage(256, 400);
+    expect(big.offsets.length).toBe(pairCount(400) + 1);
+    expect(big.offsets[pairCount(400)]).toBe(big.pixels.length);
+  });
+});
