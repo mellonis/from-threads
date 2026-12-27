@@ -1605,3 +1605,21 @@ Concretely in `main.ts`:
 
 - [ ] **Step 1** — write the generator (geometry → SVG + PNG + ico), run it; commit `feat: FT thread monogram favicons`.
 - [ ] **Step 2** — link the icons in index.html; verify `npm run build` still passes and the dev page serves `/icon.svg`.
+
+---
+
+### Task 18: Solver ink model fix + tone controls (R20)
+
+**Why (diagnosis, the person's screenshot "I cannot recognise my face at all"):** `buildCoverage` normalises each chord's weights to sum to 1, and `INK = 12` means every chord deposits the same TOTAL ink, concentrated on short chords. A rim chord between adjacent pins (~5 px long) gives each pixel ~2.4 (saturating at once), while a diameter chord (~250 px) gives each pixel ~0.05. Score = Σ error·w therefore rewards short rim chords overwhelmingly → a dark band at the rim and an empty interior (measured on a synthetic "bright face on dark room" target: correlation of laid ink with target 0.56 and the map literally shows the rim band; same picture as the screenshot). With **per-pixel weight 1 and ink per crossed pixel 0.5** the same target gives correlation 0.70 at 400 windings (density 100%) and 0.53 at 200 (density 50%), 0.82 at ~760 windings — the face reads.
+
+**Changes:**
+1. `src/geometry.ts` `buildCoverage`: do NOT divide by the chord's weight sum — `weights[e] = sampleCount` (≈ 1 per covered pixel). Everything else unchanged. Update `tests/geometry.test.ts`: replace "weights sum to 1" with "each weight ≥ 1 and the weights sum to the chord's sample count"; keep determinism, ascending pixels, disc checks.
+2. `src/solver.ts`: `INK = 0.5` (was 12) — per crossed pixel per chord. `PIN_PENALTY` stays 0.02. `residualSse`, `greedy`, `refine` unchanged in logic (they read the same `weights`/`INK`). Update `tests/solver.test.ts` (residual improvement threshold still `after < 0.95 * before`; add a test that a mid-disc chord deposits about 0.5 on each pixel it crosses, and that the laid ink in the interior is not starved: on a synthetic target that is dark only in the centre disc, the sequence's ink in the centre disc must exceed ink in the rim ring). Update `tests/refine.test.ts` if any numbers move.
+3. Tone controls (the person: "should we add meters for tune contrast, brightness other input image data parameters"): `darknessFromRgba(rgba, width, height, size = MAP_SIZE, tone?: Tone)` where `Tone = { brightness?: number; contrast?: number; gamma?: number }` — defaults 0 / 1 / 1 — applied AFTER the 1–99 % stretch and BEFORE the blur, on the normalised darkness d ∈ [0,1]:
+   - `d = clamp(0.5 + (d − 0.5) * contrast + brightness * 0.5, 0, 1)` (brightness −1..1, contrast 0.5..2)
+   - `d = d ** gamma` (gamma 0.3..3; gamma < 1 lifts the midtones = more ink, gamma > 1 deepens them).
+   Tests in `tests/preprocess.test.ts`: defaults leave the map unchanged; brightness +1 → all 1s (inside the disc); contrast 2 widens; gamma 0.5 lifts a 0.25 value to 0.5.
+4. UI: a new "Tone" group in the Settings panel, three range sliders with accessible labels and numeric readouts: **Brightness** (−100..100, default 0), **Contrast** (50..200 %, default 100), **Gamma** (50..200 %, default 100). `settings.tone = { brightness: 0, contrast: 1, gamma: 1 }`; changing any of them re-runs `darknessFromRgba` on the last captured RGBA (keep the source `RgbaImage` — live: the latest captured frame; photo: the decoded image) and re-solves — debounced 120 ms like the other settings; live mode picks the tone up on the next frame. Strings in `src/strings.ts` (`Brightness`, `Contrast`, `Gamma`). Monochrome style (R13); sliders the existing style + `aria-valuetext`.
+5. Nothing else changes: outputs, exports, ghost, replay all keep working.
+
+**Verification:** `npm run typecheck && npm test && npm run build`; in the browser: a photo with the default settings now shows an actual picture (interior detail, not a rim band); Tone sliders visibly change the contrast/ink.
