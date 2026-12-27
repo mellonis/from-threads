@@ -1519,10 +1519,16 @@ function applySettingsToInputs(): void {
   syncSolverRadios();
 }
 
-function commitDiameter(value: number): void {
+/**
+ * Apply a diameter. `committed` marks the change/blur/step path: only then does the
+ * pin range clamp `settings.pins`; live typing just shows the new range and the hint
+ * (typing "10" on a 30 cm board must not squeeze the pins down to the "1" range).
+ */
+function commitDiameter(value: number, committed: boolean): void {
   settings.diameter = value;
   settings.diameterUnit = settings.unit;
-  syncPinsRange(); // R24: the pin range follows the board size
+  if (committed) syncPinsRange(); // R24: the pin range follows the board size, and clamps the count
+  else showPinsRange(); // R24: the range and hint follow live — the count waits for the commit
   drawNow(); // thread width follows the board's physical diameter
   updateOutputs();
 }
@@ -1535,7 +1541,7 @@ function onDiameterInput(): void {
   // Out-of-range input is left alone until change/blur, so typing "1" in "15" does not clamp.
   if (value < MIN_DIAMETER[settings.unit] || value > MAX_DIAMETER[settings.unit]) return;
   if (value === settings.diameter && settings.diameterUnit === settings.unit) return;
-  commitDiameter(value);
+  commitDiameter(value, false); // mid-typing: range and hint only, never a pin clamp
 }
 
 /** On change/blur: clamp into the unit's range, fall back to the default when unusable. */
@@ -1544,7 +1550,9 @@ function onDiameterCommit(): void {
   const value = clampDiameter(raw === '' ? NaN : Number(raw), settings.unit);
   const changed = value !== settings.diameter || settings.diameterUnit !== settings.unit;
   diameterInput.value = String(value);
-  if (changed) commitDiameter(value);
+  if (changed) commitDiameter(value, true);
+  // Typing may already have applied this diameter; the commit still clamps the pin count.
+  else syncPinsRange();
 }
 
 /** R24: the pin range for the board as shown (spacing 2–25 mm around the rim). */
@@ -1553,18 +1561,27 @@ function currentPinsRange(): { min: number; max: number } {
 }
 
 /**
- * R24: apply the pin range for the displayed board size — min/max on the slider
- * and the number input, the hint text — and clamp `settings.pins` into it.
- * Callers redraw and update outputs; a clamped count reschedules the solve.
+ * R24: show the pin range for the displayed board size — min/max on the slider
+ * and the number input, the hint text. Leaves `settings.pins` alone: this is the
+ * live-typing path, where a half-typed diameter is not a committed board size.
  */
-function syncPinsRange(): void {
+function showPinsRange(): void {
   const { min, max } = currentPinsRange();
   pinsRangeInput.min = String(min);
   pinsRangeInput.max = String(max);
   pinsNum.min = String(min);
   pinsNum.max = String(max);
   pinsHint.textContent = T.pinsRangeHint(min, max, displayDiameter(), diameterUnit(settings.unit));
+}
 
+/**
+ * R24: apply the pin range for the displayed board size and clamp `settings.pins`
+ * into it — for a committed diameter only (change/blur/spinner, init, unit switch).
+ * Callers redraw and update outputs; a clamped count reschedules the solve.
+ */
+function syncPinsRange(): void {
+  showPinsRange();
+  const { min, max } = currentPinsRange();
   const clamped = Math.min(max, Math.max(min, settings.pins));
   if (clamped !== settings.pins) {
     settings.pins = clamped;

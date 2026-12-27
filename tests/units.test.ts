@@ -49,6 +49,11 @@ describe('units', () => {
     expect(pinsRange(304.8)).toEqual({ min: 39, max: 400 }); // 12 in
   });
 
+  it('keeps the pin range within 12..400 for a huge board (min <= max <= 400)', () => {
+    expect(pinsRange(1e9)).toEqual({ min: 400, max: 400 });
+    expect(pinsRange(Number.MAX_VALUE)).toEqual({ min: 400, max: 400 });
+  });
+
   it('handles a rounded displayed diameter and unusable inputs in the pin range', () => {
     expect(pinsRange(299.72)).toEqual({ min: 38, max: 400 }); // 30 cm shown as 11.8 in
     expect(pinsRange(10)).toEqual({ min: 12, max: 15 });      // 1 cm: the floor wins
