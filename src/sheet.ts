@@ -62,9 +62,8 @@ h1 { font-size: 18pt; font-weight: normal; margin: 0 0 3mm; }
 .summary { font-size: 10pt; margin: 0 0 6mm; }
 .board { display: block; width: 140mm; height: auto; margin: 0 auto 6mm; }
 .legend { font-size: 9pt; font-style: italic; margin: 0 0 2mm; }
-.seq { font-size: 10pt; }
-.seq > div { display: grid; grid-template-columns: repeat(10, 1fr); gap: 1mm 2mm; break-inside: avoid; }
-.seq span { white-space: nowrap; }
+.seq { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace; font-size: 10pt; }
+.seq > div { white-space: pre; line-height: 1.6; break-inside: avoid; }
 .empty { font-size: 11pt; font-style: italic; }
 @media print { body { max-width: none; padding: 0; } }`;
 
@@ -93,23 +92,26 @@ function boardSvg(pins: number): string {
 }
 
 /**
- * The pin sequence as `.seq` rows of at most 10 pins, one `<div>` per row,
- * each item `n. pin X` with the ↺ mark after a counter-clockwise pin (unless
- * turns are off). `n` is the 1-based position in the sequence.
+ * The pin sequence as `.seq` rows, one `<div>` (text line) per row — the same
+ * rows the .txt export writes (R7/R9/R10): `N: ` padded to the width of the
+ * last row number, then up to 10 bare pin numbers joined by ", ", each with
+ * the ↺ mark after it when the pin winds counter-clockwise (unless turns are
+ * off). Rendered in a monospace block so the columns line up on paper.
  */
 function sequenceHtml(sequence: number[], pins: number, showTurns: boolean): string {
   const turns = showTurns ? pinTurns(sequence, pins) : null;
   const rows = Math.ceil(sequence.length / PINS_PER_ROW);
+  const width = String(rows).length;
   const divs: string[] = [];
   for (let row = 0; row < rows; row++) {
     const start = row * PINS_PER_ROW;
     const end = Math.min(start + PINS_PER_ROW, sequence.length);
-    const cells: string[] = [];
+    const items: string[] = [];
     for (let k = start; k < end; k++) {
       const mark = turns === null ? '' : turnMark(turns[k]);
-      cells.push(`<span>${k + 1}. pin ${pinNumber(sequence[k])}${mark}</span>`);
+      items.push(String(pinNumber(sequence[k])) + mark);
     }
-    divs.push(`<div>${cells.join('')}</div>`);
+    divs.push(`<div>${String(row + 1).padStart(width)}: ${items.join(', ')}</div>`);
   }
   return `<div class="seq">\n${divs.join('\n')}\n</div>`;
 }
