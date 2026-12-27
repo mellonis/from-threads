@@ -1551,3 +1551,33 @@ Concretely in `main.ts`:
 - [ ] **Step 1: Write `README.md`** — what the app is (one paragraph), the words (board · pin · thread · pin sequence · chord), how to run (`npm i`, `npm run dev`, `npm test`, `npm run build`), the camera needs `localhost`/HTTPS, the settings and outputs, pointer to the spec and the plan.
 - [ ] **Step 2: Full check** — `npm test && npm run typecheck && npm run build` → all green; `git status` clean after the commit.
 - [ ] **Step 3: Commit** — `git add -A && git commit -m "docs: README"`
+
+---
+
+### Task 17: Camera crop circle — choose the area the artwork is generated from (R15)
+
+**Files:**
+- Modify: `src/image.ts` (`captureFrame` and `decodeFile` take an optional `crop`), `src/main.ts`, `index.html`, `src/styles.css`, `src/strings.ts`
+- Create: `tests/crop.test.ts` (pure crop math only)
+
+**Interfaces:**
+- `src/image.ts`:
+  ```ts
+  export interface CropRect { x: number; y: number; size: number }   // square, in video pixels
+  export function clampCrop(crop: CropRect, frameW: number, frameH: number, minSize?: number): CropRect; // keeps the square inside the frame
+  export function centreCrop(frameW: number, frameH: number): CropRect;                                 // { x: (W - s)/2, y: (H - s)/2, size: s }, s = min(W, H)
+  export function captureFrame(video, mirror, maxSide = 1024, crop?: CropRect): RgbaImage;              // square crop → square output, never stretched
+  export function decodeFile(file: Blob, maxSide = 1024, crop?: CropRect): Promise<RgbaImage>;         // same crop rule for a photo (decoded to its natural aspect, ≤ maxSide, then cropped)
+  ```
+  `captureFrame` draws `drawImage(video, crop.x, crop.y, crop.size, crop.size, 0, 0, out, out)` with `out = round(min(maxSide, crop.size))` (no deformation: source square = destination square; the mirror is applied about the crop's own centre). Without `crop` → `centreCrop(vw, vh)` (behaviour unchanged).
+- **Camera live overlay (R15, the person's pick)**: while the camera preview is live, a **crop circle** is drawn over the video: a thin ring (1.5 px, ink) with a soft dim outside it (a `box-shadow: 0 0 0 9999px rgba(0,0,0,.35)` on the ring or a second SVG mask) and a drag handle at its bottom-right. Dragging inside the circle **moves** it; dragging the corner handle **resizes** it (always a square in frame pixels → a circle on screen: the crop is the circle's bounding square, and the existing circular mask means what you see inside the circle is exactly what the artwork uses). `clampCrop` keeps the square inside the frame. Pointer events (pointerdown/move/up, `setPointerCapture`), plus keyboard: arrows move by 2% of the frame, `+`/`-` resize, when the circle has focus. `aria-label` from `T.cropCircle`.
+- `settings.crop: CropRect | null` — `null` = centre crop (default). Set to the circle's rect while live; re-clamped when `videoWidth`/`videoHeight` change (the video's `resize` event / loadedmetadata).
+- `liveStep()` calls `captureFrame(video, settings.mirror, 1024, settings.crop ?? centreCrop(vw, vh))` → the darkness map, ghost, thumbnail and the solve all come from that area only. Moving the circle while live just updates `settings.crop` → the next `liveStep()` picks it up (no debounce needed; a solve in flight finishes, the following frame uses the new crop).
+- **Photo tab (R15 extension — the person: "same mechanics on photo — the area can be selected")**: the photo preview (the Source panel's thumbnail, and the Ready/live stage's Source block) also shows the crop circle, draggable/resizable the same way over the decoded photo (the photo is first decoded at `maxSide = 1024` and drawn into the Source preview canvas at its natural aspect; the crop is a square in that canvas's pixel space). `decodeFile(file, maxSide = 1024, crop?: CropRect)` (default `centreCrop`) → the darkness map and the ghost come from the cropped square only. `settings.photoCrop: CropRect | null` (reset to `null` when a new photo is chosen). Changing the photo crop re-solves (debounced 120 ms, like settings). The photo-crop circle lives in the Source panel over the photo preview (not over the artwork).
+- **Frozen** (after Use frame): the ring stays visible but is inert (no pointer handlers) until **Go live**; the frozen solution keeps its own crop.
+- The mockup's live frame and the photo-chosen card get the overlay for the look: a ring with a corner handle.
+
+- [ ] **Step 1** — write `tests/crop.test.ts` (clampCrop keeps the square in frame and the size ≥ minSize and ≤ min(W,H); centreCrop is centred and the largest square; `captureFrame` args order unchanged) → FAIL → implement `CropRect`/`clampCrop`/`centreCrop`/`captureFrame(…, crop?)` → PASS.
+- [ ] **Step 2** — overlay markup + CSS (ring, dim, handle), pointer/keyboard handlers, `settings.crop` / `settings.photoCrop`, wiring into `liveStep()` and the photo flow (decode + re-solve on crop change), inert while frozen, hidden on the Photo tab for the camera ring and on the Camera tab for the photo ring.
+- [ ] **Step 3** — verify `npm run typecheck && npm test && npm run build`; manual check: circle is draggable/resizable on the camera preview and on a photo, the artwork follows the cropped area.
+- [ ] **Step 4** — commit `feat: crop circle on the camera preview and the photo — generate from the chosen area (R15)`.
