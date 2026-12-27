@@ -1341,7 +1341,7 @@ export interface SheetOptions { sequence: number[]; pins: number; diameter: numb
 export function patternSheetHtml(opts: SheetOptions): string;   // a complete standalone HTML document for printing
 ```
 
-The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` grid of rows of 10 pins — the same rows as `sequenceText` (bare pin numbers: `1: 1, 2, … 10`, with the `↺` mark after a counter-clockwise pin using `pinTurns`/`turnMark` when `turns !== false`), one `<div>` per row, preceded by the same legend line `Winding: plain = clockwise at the pin, ↺ = counter-clockwise` when turns are on and the sequence has ≥ 3 pins. Empty sequence → paragraph "No windings — the board is empty.".
+The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` block of rows of 10 pins — the same row strings as `sequenceText` (bare pin numbers: `1: 1, 2, … 10`, with the `↺` mark after a counter-clockwise pin using `pinTurns`/`turnMark` when `turns !== false`), one `<div>` per row, preceded by the same legend line `Winding: plain = clockwise at the pin, ↺ = counter-clockwise` when turns are on and the sequence has ≥ 3 pins. Empty sequence → paragraph "No windings — the board is empty.".
 
 - [ ] **Step 1: Write the failing test** `tests/sheet.test.ts`
 
@@ -1371,9 +1371,7 @@ describe('pattern sheet', () => {
     expect(html).toContain('<svg');
     expect(html).toContain('>1<');        // label of pin 1
     expect(html).toContain('>11<');
-    expect(html).toContain('1. pin 1');
-    expect(html).toContain('2. pin 47');
-    expect(html).toContain('3. pin 112');
+    expect(html).toContain('1: 1, 47, 111, 19');
   });
 
   it('handles an empty sequence', () => {
