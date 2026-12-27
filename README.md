@@ -35,7 +35,7 @@ The camera needs a secure context — `localhost` or HTTPS — because the brows
 - **Solver** — Greedy (default) or Refine; Refine runs an annealing pass over the current sequence with a progress bar and a Stop button
 - **Units** — Metric (cm, m) or Imperial (in, ft)
 - **Pin numbers** — overlay numbers every tenth pin around the rim; on by default
-- **Mirror camera** — Camera tab only; mirrors the preview and the captured frame; on by default for a front camera, off for a rear camera
+- **Mirror camera** — Camera tab only; mirrors the preview and the captured frame; on by default (R16)
 - **Source ghost** — the picture the sequence was solved from, drawn faintly under the thread; on by default, never exported
 - **Winding ↺** — show the winding-direction marks in the pin sequence and the pattern sheet; on by default
 - **Tone** (Source panel, both tabs) — Brightness (−100…+100), Contrast (50–200 %), Gamma (50–200 %), Detail (0–100 %: an unsharp mask after the blur, 0 = off)
