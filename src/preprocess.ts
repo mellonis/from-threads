@@ -12,16 +12,22 @@ export const MAP_SIZE = 256;
 
 /**
  * Tone adjustments applied to the normalised darkness after the 1–99 % stretch
- * and before the blur. Defaults (0 / 1 / 1) leave the map unchanged.
+ * and before the blur, plus the Detail unsharp mask after it. Defaults
+ * (0 / 1 / 1 / 0) leave the map unchanged.
  * - `brightness` −1..1 (R22): shifts darkness by `brightness` — the ends are
  *   full range: +1 makes the whole disc dark (all 1), −1 all light (all 0).
  * - `contrast` 0.5..2: scales darkness away from 0.5 (2 doubles the distance).
  * - `gamma` 0.3..3: `d ** gamma` (< 1 lifts the midtones = more ink).
+ * - `detail` 0..1 (R23): unsharp mask after the 3×3 blur —
+ *   `data[i] += detail * 2 * (data[i] − wide[i])`, where `wide` is a 5×5 box
+ *   blur of the smoothed map (masked bins only), clamped to 0..1. 0 = off,
+ *   1 = ×2 local contrast; flat areas are untouched (wide = value → delta 0).
  */
 export interface Tone {
   brightness?: number;
   contrast?: number;
   gamma?: number;
+  detail?: number;
 }
 
 /** Luminance weights (Rec. 709) applied to R, G, B in 0..255. */
@@ -109,7 +115,9 @@ function fillGaps(values: Float32Array, filled: Uint8Array, size: number): void 
  * accumulators, each holding the mean luminance of the source pixels that fall
  * in it. Bins are stretched by their 1–99 % luminance percentiles, inverted to
  * darkness (1 − stretched), adjusted by `tone` in darkness space,
- * then 3×3 box-blurred over the masked bins only.
+ * then 3×3 box-blurred over the masked bins only, then — when `tone.detail`
+ * is above 0 (R23) — sharpened by an unsharp mask against a 5×5 box blur of
+ * that smoothed map (same mask rules), clamped to 0..1.
  * A flat image (p99 − p1 < 2) yields an all-zero map (before any tone).
  * Pixels outside {@link circleMask} get data 0 and mask 0; pixels inside get mask 1.
  */
@@ -209,6 +217,43 @@ export function darknessFromRgba(
         }
       }
       data[i] = sum / n;
+    }
+  }
+
+  // R23: Detail — unsharp mask of the smoothed map. Two passes so the whole
+  // 5×5 neighbourhood is read from the unsharpened `data`: first the wide
+  // (5×5 box) blur into a scratch array, over the same mask rules as the 3×3
+  // above (masked bins only, out-of-mask / out-of-bounds neighbours skipped,
+  // divided by the count actually summed), then the sharpening.
+  const detail = tone?.detail ?? 0;
+  if (detail > 0) {
+    const wide = new Float32Array(size * size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        if (!mask[i]) continue;
+        let sum = 0;
+        let n = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= size) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= size) continue;
+            const j = yy * size + xx;
+            if (!mask[j]) continue;
+            sum += data[j];
+            n++;
+          }
+        }
+        wide[i] = sum / n;
+      }
+    }
+    const k = detail * 2; // detail 1 → ×2 sharpening, 0.5 → ×1
+    for (let i = 0; i < data.length; i++) {
+      if (!mask[i]) continue;
+      const v = data[i] + k * (data[i] - wide[i]);
+      data[i] = v < 0 ? 0 : v > 1 ? 1 : v;
     }
   }
 

@@ -96,6 +96,7 @@ export const T = {
   brightness: 'Brightness',
   contrast: 'Contrast',
   gamma: 'Gamma',
+  detail: 'Detail', // R23: unsharp mask after the blur (0 = off)
 
   // States
   solving: 'Solving…',

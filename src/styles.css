@@ -254,8 +254,8 @@ code {
   padding-top: 8px;
 }
 
-/* Tone group (R21): brightness / contrast / gamma under the source preview.
-   Same rows as the settings, set off from the preview by a rule. */
+/* Tone group (R21): brightness / contrast / gamma, and detail (R23), under
+   the source preview. Same rows as the settings, set off by a rule. */
 
 .tone-group {
   margin-top: 10px;

@@ -135,4 +135,55 @@ describe('preprocess', () => {
     expect(m.data[128 * 256 + 5]).toBeGreaterThan(0.8);    // map x 5 ← source x ~0.8 (black band)
     expect(m.data[128 * 256 + 250]).toBeLessThan(0.2);      // map x 250 ← source x ~39 (white band)
   });
+
+  // ── Detail (R23): unsharp mask after the 3×3 blur ─────────────────────────
+  //
+  // A 64×64 source (left half black, right half white) is binned 4× per axis
+  // into the 256 map, so bins 0..127 are darkness 1 and bins 128..255 are 0.
+  // The 3×3 blur leaves the two bins either side of the edge at 2/3 (x = 127)
+  // and 1/3 (x = 128), and the 5×5 blur of that map reads 0.6 and 0.4 there.
+  const edge = () => rgba(64, 64, (x) => (x < 32 ? 0 : 255));
+  const edgeAt = (data: Float32Array, x: number) => data[128 * 256 + x];
+
+  it('detail 0 (and no detail) leaves the map bit-identical', () => {
+    const img = toneGradient();
+    const plain = darknessFromRgba(img, 256, 256, 256);
+    const zero = darknessFromRgba(img, 256, 256, 256, { detail: 0 });
+    const explicit = darknessFromRgba(img, 256, 256, 256, { brightness: 0, contrast: 1, gamma: 1, detail: 0 });
+    expect(zero.data).toEqual(plain.data);
+    expect(explicit.data).toEqual(plain.data);
+    const e = edge();
+    expect(darknessFromRgba(e, 64, 64, 256, { detail: 0 }).data).toEqual(darknessFromRgba(e, 64, 64, 256).data);
+  });
+
+  it('detail 1 sharpens a step edge: the dark side darkens, the light side lightens', () => {
+    const plain = darknessFromRgba(edge(), 64, 64, 256);
+    const sharp = darknessFromRgba(edge(), 64, 64, 256, { detail: 1 });
+    // After the 3×3 blur the bins next to the edge sit at 2/3 and 1/3.
+    expect(edgeAt(plain.data, 127)).toBeCloseTo(2 / 3, 5);
+    expect(edgeAt(plain.data, 128)).toBeCloseTo(1 / 3, 5);
+    // k = detail · 2 = 2 → 2/3 + 2 · (2/3 − 0.6) = 0.8, 1/3 + 2 · (1/3 − 0.4) = 0.2.
+    expect(edgeAt(sharp.data, 127)).toBeCloseTo(0.8, 5);
+    expect(edgeAt(sharp.data, 128)).toBeCloseTo(0.2, 5);
+    expect(edgeAt(sharp.data, 127)).toBeGreaterThan(edgeAt(plain.data, 127));
+    expect(edgeAt(sharp.data, 128)).toBeLessThan(edgeAt(plain.data, 128));
+    // The bands away from the edge are untouched (wide blur = value → delta 0).
+    expect(edgeAt(sharp.data, 64)).toBe(1);
+    expect(edgeAt(sharp.data, 192)).toBe(0);
+    // k scales with detail: at 0.5 (k = 1) the same bins move half as far.
+    const half = darknessFromRgba(edge(), 64, 64, 256, { detail: 0.5 });
+    expect(edgeAt(half.data, 127)).toBeCloseTo(2 / 3 + (2 / 3 - 0.6), 5);
+    expect(edgeAt(half.data, 128)).toBeCloseTo(1 / 3 + (1 / 3 - 0.4), 5);
+  });
+
+  it('detail 1 on a flat map stays flat: wide blur = value → delta 0', () => {
+    // brightness ±1 makes the whole disc one value: 1 (dark) or 0 (light).
+    for (const brightness of [1, -1]) {
+      const flat = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness });
+      const m = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness, detail: 1 });
+      expect(m.data).toEqual(flat.data);
+      const want = brightness > 0 ? 1 : 0;
+      for (let i = 0; i < m.data.length; i++) if (m.mask[i]) expect(m.data[i]).toBe(want);
+    }
+  });
 });

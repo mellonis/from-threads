@@ -69,8 +69,9 @@ const settings = {
   ghost: true, // Source ghost: draw the picture the sequence came from under the threads (R14; on by default, R18)
   crop: null as CropRect | null, // R15: the live camera's crop square; null = the centre square
   photoCrop: null as CropRect | null, // R15: the chosen photo's crop square; null = the centre square
-  // R21: tone applied to the darkness map after the 1–99 % stretch (defaults leave it unchanged)
-  tone: { brightness: 0, contrast: 1, gamma: 1 },
+  // R21: tone applied to the darkness map after the 1–99 % stretch (defaults leave it unchanged);
+  // R23: detail 0..1 is the unsharp mask after the blur (0 = off).
+  tone: { brightness: 0, contrast: 1, gamma: 1, detail: 0 },
 };
 
 const state = {
@@ -195,12 +196,15 @@ const toneTitle = byId<HTMLElement>('tone-title');
 const brightnessLabel = byId<HTMLLabelElement>('brightness-label');
 const contrastLabel = byId<HTMLLabelElement>('contrast-label');
 const gammaLabel = byId<HTMLLabelElement>('gamma-label');
+const detailLabel = byId<HTMLLabelElement>('detail-label');
 const brightnessRange = byId<HTMLInputElement>('brightness-range');
 const brightnessVal = byId<HTMLElement>('brightness-val');
 const contrastRange = byId<HTMLInputElement>('contrast-range');
 const contrastVal = byId<HTMLElement>('contrast-val');
 const gammaRange = byId<HTMLInputElement>('gamma-range');
 const gammaVal = byId<HTMLElement>('gamma-val');
+const detailSlider = byId<HTMLInputElement>('detail-slider');
+const detailVal = byId<HTMLElement>('detail-val');
 const overlayToggle = byId<HTMLInputElement>('overlay-toggle');
 const overlayState = byId<HTMLSpanElement>('overlay-state');
 const mirrorToggle = byId<HTMLInputElement>('mirror-toggle');
@@ -1477,6 +1481,7 @@ function applySettingsToInputs(): void {
   brightnessLabel.textContent = T.brightness;
   contrastLabel.textContent = T.contrast;
   gammaLabel.textContent = T.gamma;
+  detailLabel.textContent = T.detail;
   syncToneInputs();
 
   overlayToggle.checked = settings.overlay;
@@ -1558,12 +1563,13 @@ function setDensity(next: number): void {
 // ── Tone (R21) ─────────────────────────────────────────────────────────────
 //
 // Brightness (−100..100 → −1..1), contrast (50..200 % → 0.5..2) and gamma
-// (50..200 % → 0.5..2) adjust the darkness map after its 1–99 % stretch. They
-// live in the Source panel, under the preview, in both tabs. A change re-derives
-// the map from the last source pixels and solves again after the same beat as
-// the other settings; live mode takes a fresh frame with the new tone.
+// (50..200 % → 0.5..2) adjust the darkness map after its 1–99 % stretch;
+// detail (R23, 0..100 % → 0..1) is the unsharp mask after the 3×3 blur (0 = off).
+// They live in the Source panel, under the preview, in both tabs. A change
+// re-derives the map from the last source pixels and solves again after the same
+// beat as the other settings; live mode takes a fresh frame with the new tone.
 
-type ToneKey = 'brightness' | 'contrast' | 'gamma';
+type ToneKey = 'brightness' | 'contrast' | 'gamma' | 'detail';
 
 let toneTimer: number | undefined;
 
@@ -1579,6 +1585,7 @@ function syncToneInputs(): void {
   const b = Math.round(settings.tone.brightness * 100);
   const c = Math.round(settings.tone.contrast * 100);
   const g = Math.round(settings.tone.gamma * 100);
+  const d = Math.round(settings.tone.detail * 100);
   brightnessRange.value = String(b);
   brightnessVal.textContent = String(b);
   contrastRange.value = String(c);
@@ -1587,6 +1594,9 @@ function syncToneInputs(): void {
   gammaRange.value = String(g);
   gammaRange.setAttribute('aria-valuetext', `${g}%`);
   gammaVal.textContent = `${g}%`;
+  detailSlider.value = String(d);
+  detailSlider.setAttribute('aria-valuetext', `${d}%`);
+  detailVal.textContent = `${d}%`;
 }
 
 /** After the settings beat: re-derive darkness from the last source with the new tone and re-solve. */
@@ -1617,8 +1627,9 @@ function scheduleToneSolve(): void {
 
 /** R21: one tone slider moved — store it (UI 100 % = 1), show it, re-solve. */
 function setTone(key: ToneKey, value: number): void {
-  const min = key === 'brightness' ? -100 : 50;
-  const max = key === 'brightness' ? 100 : 200;
+  // R23: detail runs 0..100 % (0 = off, the others start at their minimum 50 %).
+  const min = key === 'brightness' ? -100 : key === 'detail' ? 0 : 50;
+  const max = key === 'brightness' ? 100 : key === 'detail' ? 100 : 200;
   const cur = Math.round(settings.tone[key] * 100);
   const v = Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : cur;
   settings.tone[key] = v / 100;
@@ -1842,6 +1853,7 @@ densityRange.addEventListener('input', () => setDensity(Number(densityRange.valu
 brightnessRange.addEventListener('input', () => setTone('brightness', Number(brightnessRange.value)));
 contrastRange.addEventListener('input', () => setTone('contrast', Number(contrastRange.value)));
 gammaRange.addEventListener('input', () => setTone('gamma', Number(gammaRange.value)));
+detailSlider.addEventListener('input', () => setTone('detail', Number(detailSlider.value)));
 
 overlayToggle.addEventListener('change', () => {
   settings.overlay = overlayToggle.checked;
