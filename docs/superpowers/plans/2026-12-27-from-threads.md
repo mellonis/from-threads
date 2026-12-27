@@ -1012,16 +1012,17 @@ export function sequenceLine(sequence: number[], max = 7): string;      // "1 �
 export function sequenceText(sequence: number[], pins: number): string; // the .txt export
 ```
 
-`sequenceText` format (exact):
+`sequenceText` format (exact — ruled R7, the person's pick: numbered rows of 10 pins, `1: 3, 47, 112, …` — bare pin numbers, no `p` prefix):
 
 ```
 From Threads — pin sequence
-Pins: 200 · windings: 2 · pins used: 3 of 200
+Pins: 200 · windings: 11 · pins used: 12 of 200
 
-   1. pin 1   2. pin 47   3. pin 112
+ 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+ 2: 11, 12
 ```
 
-— header lines, one blank line, then rows of at most 10 items; each item is `String(n).padStart(4) + '. pin ' + pinNumber` (n = 1-based position), items joined by three spaces. For an empty sequence: the two header lines only (`windings: 0 · pins used: 0 of 200`), no list.
+— header lines, one blank line, then rows of at most 10 pins. Each row is `String(row).padStart(width) + ': ' + items.join(', ')` where `row` is 1-based, `width = String(rows).length` (the number of rows — so 2 rows → width 1, 21 rows → width 2 and row 1 prints as ` 1: `), and each item is `String(pinNumber(seq[k]))` (1-based, bare). For an empty sequence: the two header lines only (`windings: 0 · pins used: 0 of 200`), no list. Rows joined by `\n`.
 
 - [ ] **Step 1: Write the failing test** `tests/sequence.test.ts`
 
@@ -1050,18 +1051,24 @@ describe('sequence output', () => {
     expect(sequenceLine(seq)).toBe('1 → 2 → 3 → 4 → 5 → 6 → 7 → … 10 pins');
   });
 
-  it('writes the .txt export with a header and 10 pins per row', () => {
+  it('writes the .txt export as numbered rows of 10 bare pin numbers', () => {
     const seq = Array.from({ length: 12 }, (_, i) => i);
     const text = sequenceText(seq, 200);
     const lines = text.split('\n');
     expect(lines[0]).toBe('From Threads — pin sequence');
     expect(lines[1]).toBe('Pins: 200 · windings: 11 · pins used: 12 of 200');
     expect(lines[2]).toBe('');
-    expect(lines[3]).toContain('   1. pin 1');
-    expect(lines[3]).toContain('  10. pin 10');
-    expect(lines[3]).not.toContain('  11. pin 11');
-    expect(lines[4]).toContain('  11. pin 11');
-    expect(lines[4]).toContain('  12. pin 12');
+    expect(lines[3]).toBe('1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10');
+    expect(lines[4]).toBe('2: 11, 12');
+    expect(lines.length).toBe(5);
+  });
+
+  it('pads the row number to the width of the last row (21 rows → width 2)', () => {
+    const seq = Array.from({ length: 201 }, (_, i) => i);
+    const lines = sequenceText(seq, 200).split('\n');
+    expect(lines[3]).toBe(' 1: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10');
+    expect(lines[4].startsWith(' 2: 11, ')).toBe(true);
+    expect(lines[lines.length - 1]).toBe('21: 201');
   });
 
   it('writes a coherent header for an empty sequence, with no list', () => {
@@ -1295,7 +1302,7 @@ export interface SheetOptions { sequence: number[]; pins: number; diameter: numb
 export function patternSheetHtml(opts: SheetOptions): string;   // a complete standalone HTML document for printing
 ```
 
-The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` grid (10 columns, each item `n. pin X`), built from `sequenceText(sequence, pins)` list rows or from the sequence directly (same 10-per-row rule). Empty sequence → paragraph "No windings — the board is empty.".
+The document: `<!doctype html>`, `<meta charset="utf-8">`, inline `<style>` for print (A4/Letter, black on white, serif font), `<h1>From Threads — pattern sheet</h1>`, a summary line `Board 30 cm · 200 pins · 200 windings · pins used 87 of 200 · thread ≈ 40.70 m`, an inline `<svg viewBox="-1.25 -1.25 2.5 2.5">` numbered board — circle, a tick for every pin, `pinPosition(p, pins)` for positions, and a text label at every 10th pin (1, 11, 21 …), font-size 0.05, text-anchor middle — then the pin sequence as a `.seq` grid of rows of 10 pins — the same rows as `sequenceText` (bare pin numbers: `1: 1, 2, … 10`), one `<div>` per row. Empty sequence → paragraph "No windings — the board is empty.".
 
 - [ ] **Step 1: Write the failing test** `tests/sheet.test.ts`
 
