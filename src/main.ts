@@ -66,7 +66,7 @@ const settings = {
   overlay: true,
   mirror: true, // R16: the camera is mirrored by default (preview and capture)
   turns: true,
-  ghost: false, // Source ghost: draw the picture the sequence came from under the threads (R14)
+  ghost: true, // Source ghost: draw the picture the sequence came from under the threads (R14; on by default, R18)
 };
 
 const state = {
@@ -110,12 +110,15 @@ let liveTimer: number | undefined;
 
 /**
  * R14: the picture the current sequence was solved from — the captured frame
- * for live / frozen, the decoded photo for a photo. Kept as raw pixels and
- * turned into an offscreen canvas only while the Source ghost box is on.
+ * for live / frozen, the decoded photo for a photo — held in an offscreen
+ * canvas of the capture's size (≤ 1024). Built eagerly with every new source:
+ * the Source ghost box is on by default (R18), so it is nearly always shown.
  * Drawn as a ghost under the threads; never exported.
  */
-let ghostSource: RgbaImage | null = null;
 let ghostImage: HTMLCanvasElement | null = null;
+let ghostCtx: CanvasRenderingContext2D | null = null;
+/** The ImageData the frame is copied into; reused while the source size stays the same. */
+let ghostData: ImageData | null = null;
 
 // ── DOM ────────────────────────────────────────────────────────────────────
 
@@ -222,35 +225,41 @@ function displayDiameter(): number {
   return shownDiameter(settings.diameter, settings.diameterUnit, settings.unit);
 }
 
-/** Keep the pixels the sequence was solved from; the canvas is built only while the box is on. */
+/**
+ * Keep the pixels a solve was fed from as the source ghost. The canvas, its
+ * context and the ImageData are reused: a new frame of the same size (every
+ * live frame at 1024 px) is a plain copy into the existing buffer; a new size
+ * (a photo, a different camera) resizes the canvas and reallocates the buffer.
+ */
 function setGhostSource(img: RgbaImage | null): void {
-  ghostSource = img;
-  ghostImage = null;
-  if (settings.ghost) ensureGhostImage();
-}
-
-/** The ghost canvas for the current source (capture size, ≤ 1024), or null without a source. */
-function ensureGhostImage(): HTMLCanvasElement | null {
-  if (ghostImage) return ghostImage;
-  if (!ghostSource) return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = ghostSource.width;
-  canvas.height = ghostSource.height;
-  const c = canvas.getContext('2d');
-  if (!c) return null;
-  const data = c.createImageData(ghostSource.width, ghostSource.height);
-  data.data.set(ghostSource.rgba);
-  c.putImageData(data, 0, 0);
-  ghostImage = canvas;
-  ghostSource = null; // the canvas holds the pixels now
-  return canvas;
+  if (!img) {
+    ghostImage = null;
+    ghostCtx = null;
+    ghostData = null;
+    return;
+  }
+  if (!ghostImage) ghostImage = document.createElement('canvas');
+  const canvas = ghostImage;
+  if (canvas.width !== img.width || canvas.height !== img.height) {
+    canvas.width = img.width;
+    canvas.height = img.height;
+    ghostData = null; // the old buffer holds the old size
+  }
+  if (!ghostCtx) ghostCtx = canvas.getContext('2d');
+  if (!ghostCtx) {
+    ghostImage = null;
+    ghostCtx = null;
+    ghostData = null;
+    return;
+  }
+  if (!ghostData) ghostData = ghostCtx.createImageData(img.width, img.height);
+  ghostData.data.set(img.rgba);
+  ghostCtx.putImageData(ghostData, 0, 0);
 }
 
 /** The ghost the screen drawing adds when the Source ghost box is on (never the export). */
 function ghostOf(): ArtworkSpec['ghost'] {
-  if (!settings.ghost) return undefined;
-  const image = ensureGhostImage();
-  return image ? { image, alpha: GHOST_ALPHA } : undefined;
+  return settings.ghost && ghostImage ? { image: ghostImage, alpha: GHOST_ALPHA } : undefined;
 }
 
 /**
