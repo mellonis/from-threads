@@ -106,6 +106,12 @@ export function createWorkerCore(
     }
   }
 
+  /** Stop and forget whatever is current: its queued ticks post nothing. */
+  function cancelCurrent(): void {
+    if (current) current.cancelled = true;
+    current = null;
+  }
+
   function start(id: number, gen: SolverGen): void {
     const req: Current = { id, gen, cancelled: false };
     current = req;
@@ -120,20 +126,26 @@ export function createWorkerCore(
     }
 
     // A new request cancels whatever ran before it.
-    if (current) current.cancelled = true;
-    current = null;
+    cancelCurrent();
     lastPost = -Infinity;
 
-    const { darkness } = msg;
-    if (darkness.data.length !== darkness.size * darkness.size) {
-      postError(
-        msg.id,
-        `darkness data length ${darkness.data.length} does not match a ${darkness.size}x${darkness.size} map`,
-      );
-      return;
-    }
-
+    // Everything a message can get wrong — a missing or malformed darkness, a
+    // wrong length, a pins count the board cannot take — lands in the catch and
+    // comes back as an error message. Nothing may escape `handle`.
     try {
+      const darkness = msg.darkness;
+      if (!darkness || typeof darkness.size !== 'number' || !darkness.data) {
+        postError(msg.id, 'malformed darkness: expected { size, data }');
+        return;
+      }
+      if (darkness.data.length !== darkness.size * darkness.size) {
+        postError(
+          msg.id,
+          `darkness data length ${darkness.data.length} does not match a ${darkness.size}x${darkness.size} map`,
+        );
+        return;
+      }
+
       // The protocol carries no mask: the board is the disc.
       const map: DarknessMap = { size: darkness.size, data: darkness.data, mask: circleMask(darkness.size) };
       const gen =
@@ -142,7 +154,7 @@ export function createWorkerCore(
           : refineGen(msg.sequence, map, msg.pins, msg.seed);
       start(msg.id, gen);
     } catch (err) {
-      current = null;
+      cancelCurrent();
       postError(msg.id, err);
     }
   }

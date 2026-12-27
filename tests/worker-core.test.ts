@@ -55,6 +55,24 @@ describe('worker core', () => {
     expect(typeof err.message).toBe('string');
   });
 
+  it('darkness with no data comes back as an error, not a crash', () => {
+    const h = harness();
+    expect(() => h.core.handle({ id: 9, kind: 'solve', darkness: { size: 4 } as any, params: { pins: 200, density: 50 } })).not.toThrow();
+    h.drain();
+    const err = h.posted.find((m) => m.id === 9 && m.kind === 'error') as any;
+    expect(err).toBeTruthy();
+    expect(typeof err.message).toBe('string');
+  });
+
+  it('a message with no darkness at all comes back as an error, not a crash', () => {
+    const h = harness();
+    expect(() => h.core.handle({ id: 10, kind: 'solve', params: { pins: 200, density: 50 } } as any)).not.toThrow();
+    h.drain();
+    const err = h.posted.find((m) => m.id === 10 && m.kind === 'error') as any;
+    expect(err).toBeTruthy();
+    expect(typeof err.message).toBe('string');
+  });
+
   it('runs a refine request through', () => {
     const h = harness();
     const dark = halfDark();
