@@ -188,7 +188,8 @@ export function drawReplayFrame(
   spec: ArtworkSpec,
   index: number,
 ): void {
-  drawArtwork(ctx, px, { ...spec, showNumbers: false, ghost: undefined }, index);
+  // The pin-number overlay follows the checkbox in replay too ("hidden unless toggled").
+  drawArtwork(ctx, px, { ...spec, showNumbers: spec.showNumbers, ghost: undefined }, index);
 
   const { sequence, pins } = spec;
   // The last winding has no chord beyond it: the finished artwork stands clean.

@@ -664,9 +664,10 @@ function drawNow(): void {
 }
 
 /**
- * One replay frame at the current replay index (drawReplayFrame hides the pin
- * numbers and the ghost). Nothing is redrawn while the index and the canvas
- * backing size are unchanged; `force` redraws anyway (resize, colour, Done, speed).
+ * One replay frame at the current replay index (drawReplayFrame hides the
+ * ghost; the pin numbers follow the overlay checkbox). Nothing is redrawn
+ * while the index and the canvas backing size are unchanged; `force` redraws
+ * anyway (resize, colour, Done, speed).
  */
 function drawReplay(force = false): void {
   const s = stageCanvas();
@@ -840,10 +841,26 @@ function cancelPendingSolve(): void {
   }
 }
 
+/**
+ * R21: a tone re-derive is still inside its beat (its timer is pending), so
+ * `state.darkness` was derived with the previous tone. Apply it now — exactly
+ * as scheduleToneSolve would have — before a second control (pins, density,
+ * refine) supersedes the tone re-solve. Live takes a fresh frame anyway.
+ */
+function rederiveToneIfPending(): void {
+  if (toneTimer === undefined) return;
+  cancelToneSolve();
+  if (state.phase !== 'photo' && state.phase !== 'frozen') return;
+  const src = state.lastSource;
+  if (!src) return;
+  state.darkness = darknessFromRgba(src.rgba, src.width, src.height, MAP_SIZE, settings.tone);
+  if (state.phase === 'photo') state.photoDarkness = state.darkness;
+}
+
 /** Debounced re-solve after a settings change that affects the solver. */
 function reschedule(): void {
   cancelPendingSolve();
-  cancelToneSolve(); // a pending tone re-solve is superseded by this one
+  rederiveToneIfPending(); // a pending tone re-solve is superseded by this one — with the new tone
   if (state.phase !== 'live' && !state.darkness) return;
   solveTimer = window.setTimeout(() => {
     solveTimer = undefined;
@@ -887,6 +904,7 @@ function startSolve(): void {
 }
 
 function startRefine(): void {
+  rederiveToneIfPending(); // refine must use the tone just set, not the one before the beat
   const darkness = state.darkness;
   if (state.phase === 'live' || !darkness || !hasChords()) {
     syncSolverRadios();
@@ -1247,6 +1265,8 @@ function enterReplay(): void {
   syncReplaySpeedRadios();
   toolbarMain.hidden = true;
   toolbarReplay.hidden = false;
+  // The focused #btn-process just hid: keep keyboard focus on the replay toolbar.
+  btnReplayToggle.focus();
   updateReplayUi();
   drawReplay();
   startReplayLoop();
@@ -1259,8 +1279,11 @@ function exitReplay(): void {
   replay.playing = false;
   replay.drawnIndex = -1;
   stopReplayLoop();
+  // The replay toolbar is about to hide: if it (or nothing) held focus, hand it back to Artwork.
+  const hadFocus = toolbarReplay.contains(document.activeElement);
   toolbarReplay.hidden = true;
   toolbarMain.hidden = false;
+  if (hadFocus || document.activeElement === document.body || document.activeElement === null) btnProcess.focus();
   drawNow();
 }
 
