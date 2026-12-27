@@ -110,6 +110,9 @@ export function drawArtwork(
   const cy = px / 2;
   const r = px * BOARD_RADIUS_FRACTION;
 
+  // Opaque throughout: the caller may leave globalAlpha at something else.
+  ctx.globalAlpha = 1;
+
   // Board disc with a muted rim.
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -129,7 +132,6 @@ export function drawArtwork(
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
     }
-    ctx.globalAlpha = 1;
     ctx.lineCap = 'round';
     ctx.strokeStyle = spec.thread;
     ctx.lineWidth = threadWidthPx(px, spec.diameter, spec.unit);
@@ -184,6 +186,8 @@ export function drawReplayFrame(
   const from = atPin(sequence[index], pins, cx, cy, r);
   const to = atPin(sequence[index + 1], pins, cx, cy, r);
 
+  // The highlight is opaque too, whatever alpha the caller left set.
+  ctx.globalAlpha = 1;
   ctx.strokeStyle = spec.accent;
   ctx.lineWidth = threadWidthPx(px, spec.diameter, spec.unit) * REPLAY_CHORD_WIDTH_SCALE;
   ctx.beginPath();
