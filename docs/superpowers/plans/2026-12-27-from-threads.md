@@ -1623,3 +1623,17 @@ Concretely in `main.ts`:
 5. Nothing else changes: outputs, exports, ghost, replay all keep working.
 
 **Verification:** `npm run typecheck && npm test && npm run build`; in the browser: a photo with the default settings now shows an actual picture (interior detail, not a rim band); Tone sliders visibly change the contrast/ink.
+
+---
+
+### Task 19: Detail (unsharp mask) slider in the Tone group — R23
+
+**Why (the person: "yes, add edge detail"):** recognisability lives in outlines — eyes, mouth, jaw. After the ink fix the tone map carries them; the Detail control sharpens local contrast so those edges get more ink relative to the flat areas. It is the unsharp mask, in the tone channel — the solver is untouched (no edge-weighted scoring, so live camera noise is not chased).
+
+**Changes:**
+1. `src/preprocess.ts`: `Tone` gets `detail?: number` (0..1, default 0 = off). After the existing 3×3 box blur produces the smoothed map `data`, when `detail > 0`: compute a wider blur of `data` — a box blur over the 5×5 neighbourhood (same mask rules as the 3×3: only masked bins, out-of-mask neighbours skipped) into a scratch `Float32Array(size*size)`; then `data[i] = clamp(data[i] + k * (data[i] − wide[i]), 0, 1)` with `k = detail * 2` (detail 1 → ×2 sharpening; 0.5 → ×1). Defaults (detail 0) leave the map bit-identical.
+2. `tests/preprocess.test.ts` additions: detail 0 → bit-identical to no tone; a step edge (left half dark 0, right half light 1 after stretch) with detail 1 → the dark side of the edge gets darker than with detail 0 and the light side lighter (compare a pixel adjacent to the edge against detail 0); a flat map with detail 1 stays flat (the wide blur equals the value → delta 0).
+3. UI (R23, in the Tone group of the Source panel, after Gamma): a range slider **Detail** (0..100, default 0, readout `0%`, `aria-valuetext`), `settings.tone.detail = 0` (0..1), label from `T.detail`, monochrome style, re-derive + re-solve debounced 120 ms like the other tone sliders (the same `scheduleToneSolve` path).
+4. Mockup: add a `Detail` row to the Tone group (the mockup's Tone group is in the Source panel).
+
+**Verify:** `npm run typecheck && npm test && npm run build`; in the browser a portrait with Detail at ~60% shows stronger eyes/mouth edges in the ink; default rendering unchanged.
