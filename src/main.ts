@@ -47,6 +47,9 @@ const COPIED_MS = 1500;
 /** How long to wait for the camera's first frame before asking again (ms). */
 const LIVE_RETRY_MS = 100;
 
+/** Source ghost opacity (R14): the picture the artwork was solved from, under the threads. */
+const GHOST_ALPHA = 0.25;
+
 type Phase = 'empty' | 'photo' | 'live' | 'frozen';
 type Tab = 'camera' | 'photo';
 type SolverKind = 'greedy' | 'refine';
@@ -63,6 +66,7 @@ const settings = {
   overlay: true,
   mirror: false,
   turns: true,
+  ghost: false, // Source ghost: draw the picture the sequence came from under the threads (R14)
 };
 
 const state = {
@@ -94,6 +98,13 @@ let cameraStarting = false;
 /** True while a live solve is in flight. */
 let liveBusy = false;
 let liveTimer: number | undefined;
+
+/**
+ * R14: the picture the current sequence was solved from, as an offscreen
+ * canvas — the captured frame for live / frozen, the decoded photo for a photo.
+ * Drawn as a ghost under the threads when the checkbox is on; never exported.
+ */
+let ghostImage: HTMLCanvasElement | null = null;
 
 // ── DOM ────────────────────────────────────────────────────────────────────
 
@@ -157,6 +168,7 @@ const overlayToggle = byId<HTMLInputElement>('overlay-toggle');
 const overlayState = byId<HTMLSpanElement>('overlay-state');
 const mirrorToggle = byId<HTMLInputElement>('mirror-toggle');
 const mirrorState = byId<HTMLSpanElement>('mirror-state');
+const ghostToggle = byId<HTMLInputElement>('ghost-toggle');
 const solverRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="solver"]'));
 const unitRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="units"]'));
 
@@ -197,6 +209,30 @@ function hasChords(): boolean {
 /** The board diameter in the unit shown (rounded, drift-free). */
 function displayDiameter(): number {
   return shownDiameter(settings.diameter, settings.diameterUnit, settings.unit);
+}
+
+/** Keep the pixels a solve was fed from as the source ghost. */
+function setGhostSource(img: RgbaImage | null): void {
+  if (!img) {
+    ghostImage = null;
+    return;
+  }
+  if (!ghostImage) ghostImage = document.createElement('canvas');
+  ghostImage.width = img.width;
+  ghostImage.height = img.height;
+  const c = ghostImage.getContext('2d');
+  if (!c) {
+    ghostImage = null;
+    return;
+  }
+  const data = c.createImageData(img.width, img.height);
+  data.data.set(img.rgba);
+  c.putImageData(data, 0, 0);
+}
+
+/** The ghost the screen drawing adds when the Source ghost box is on (never the export). */
+function ghostOf(): ArtworkSpec['ghost'] {
+  return settings.ghost && ghostImage ? { image: ghostImage, alpha: GHOST_ALPHA } : undefined;
 }
 
 /**
@@ -279,10 +315,11 @@ function drawNow(): void {
     drawReplay();
     return;
   }
-  withStageCanvas((c, px) => drawArtwork(c, px, makeSpec(state.sequence)));
+  // The screen path carries the source ghost when the checkbox is on; replays and exports never do.
+  withStageCanvas((c, px) => drawArtwork(c, px, { ...makeSpec(state.sequence), ghost: ghostOf() }));
 }
 
-/** One replay frame at the current replay index (drawReplayFrame hides the pin numbers). */
+/** One replay frame at the current replay index (drawReplayFrame hides the pin numbers and the ghost). */
 function drawReplay(): void {
   withStageCanvas((c, px) => drawReplayFrame(c, px, makeSpec(state.sequence), replay.index));
 }
@@ -650,6 +687,7 @@ function liveStep(force = false): void {
         liveBusy = false;
         // A solve that was in flight when Use frame was pressed becomes the frozen result.
         if (state.phase !== 'live' && state.phase !== 'frozen') return;
+        setGhostSource(img); // R14: the frame this sequence was solved from
         applyLiveResult(sequence);
         if (state.phase === 'live') liveStep();
       },
@@ -915,6 +953,7 @@ async function artworkPng(showNumbers: boolean): Promise<Blob> {
   if (!c) throw new Error('Canvas 2D context is unavailable');
   c.fillStyle = settings.board;
   c.fillRect(0, 0, px, px);
+  // The ghost is a viewing aid only (R14): the export is the clean artwork.
   drawArtwork(c, px, { ...makeSpec(state.sequence), showNumbers });
   const png = await new Promise<Blob>((resolve, reject) => {
     off.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed'))), 'image/png');
@@ -1036,6 +1075,7 @@ function applySettingsToInputs(): void {
   mirrorToggle.checked = settings.mirror;
   mirrorState.textContent = settings.mirror ? T.on : T.off;
   turnsToggle.checked = settings.turns;
+  ghostToggle.checked = settings.ghost;
 
   for (const radio of unitRadios) radio.checked = radio.value === settings.unit;
   syncSolverRadios();
@@ -1172,6 +1212,7 @@ async function loadPhoto(file: File): Promise<void> {
     setPhotoPreview(file);
     state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
     state.photoDarkness = state.darkness;
+    setGhostSource(img); // R14: the ghost is the decoded photo
     state.phase = 'photo';
     state.sequence = [];
     state.solver = 'greedy';
@@ -1244,6 +1285,12 @@ mirrorToggle.addEventListener('change', () => {
 // Winding direction (R9): output text only — never the artwork or the solver.
 turnsToggle.addEventListener('change', () => {
   settings.turns = turnsToggle.checked;
+});
+
+// Source ghost (R14): view-only overlay under the threads; redraws at once, never exported.
+ghostToggle.addEventListener('change', () => {
+  settings.ghost = ghostToggle.checked;
+  drawNow();
 });
 
 for (const radio of unitRadios) {

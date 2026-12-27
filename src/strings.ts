@@ -53,6 +53,7 @@ export const T = {
   printSheet: 'Print pattern sheet',
   savePng: 'Save PNG · 300 dpi',
   saveSheetPng: 'Sheet PNG · 300 dpi',
+  sourceGhost: 'Source ghost',
   copied: 'Copied',
   startingCamera: 'Starting camera…',
   pause: 'Pause',

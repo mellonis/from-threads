@@ -75,6 +75,8 @@ export interface ArtworkSpec {
   unit: Unit;
   showNumbers: boolean;    // pin numbers on the rim
   pinDot: string;          // pin dots and number labels (theme-aware: #5f5f5f light / #b9b9b9 dark)
+  /** R14 source ghost: the picture the sequence was solved from, drawn clipped to the disc under the threads. */
+  ghost?: { image: CanvasImageSource; alpha: number };
 }
 
 /** Point on the board for a pin: unit-circle position scaled by `radius` about the centre. */
@@ -122,6 +124,19 @@ export function drawArtwork(
   ctx.strokeStyle = BOARD_RIM_COLOUR;
   ctx.stroke();
 
+  // Source ghost (R14): the picture the chords were solved from, clipped to the
+  // board disc at its alpha, under the threads (fill → ghost → chords).
+  if (spec.ghost) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.globalAlpha = spec.ghost.alpha;
+    ctx.drawImage(spec.ghost.image, cx - r, cy - r, 2 * r, 2 * r);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
   // Chords sequence[0] → sequence[1] → … → sequence[upto + 1], one path, one stroke.
   const last = Math.min(upto, spec.sequence.length - 2);
   if (last >= 0) {
@@ -166,7 +181,7 @@ export function drawArtwork(
  * One replay frame: the artwork wound to `index`, the current chord
  * `sequence[index] → sequence[index+1]` in the accent colour at twice the
  * thread width, and the pin it reaches (`sequence[index + 1]`) ringed.
- * Pin numbers are hidden during replay.
+ * Pin numbers and the source ghost are hidden during replay.
  */
 export function drawReplayFrame(
   ctx: CanvasRenderingContext2D,
@@ -174,7 +189,7 @@ export function drawReplayFrame(
   spec: ArtworkSpec,
   index: number,
 ): void {
-  drawArtwork(ctx, px, { ...spec, showNumbers: false }, index);
+  drawArtwork(ctx, px, { ...spec, showNumbers: false, ghost: undefined }, index);
 
   const { sequence, pins } = spec;
   // The last winding has no chord beyond it: the finished artwork stands clean.
