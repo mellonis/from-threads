@@ -64,6 +64,32 @@
             </div>
           </div>
 
+          <!-- R21: tone sliders live in the Source panel, under the preview, in both tabs -->
+          <div class="tone-group" role="group" aria-labelledby="tone-title">
+            <h3 class="ptitle tone-title" id="tone-title">Tone</h3>
+            <div class="f">
+              <label for="brightness-range">Brightness</label>
+              <span class="ctl">
+                <input type="range" id="brightness-range" min="-100" max="100" step="1" value="0">
+                <b id="brightness-val">0</b>
+              </span>
+            </div>
+            <div class="f">
+              <label for="contrast-range">Contrast</label>
+              <span class="ctl">
+                <input type="range" id="contrast-range" min="50" max="200" step="1" value="100" aria-valuetext="100%">
+                <b id="contrast-val">100%</b>
+              </span>
+            </div>
+            <div class="f">
+              <label for="gamma-range">Gamma</label>
+              <span class="ctl">
+                <input type="range" id="gamma-range" min="50" max="200" step="1" value="100" aria-valuetext="100%">
+                <b id="gamma-val">100%</b>
+              </span>
+            </div>
+          </div>
+
           <input type="file" id="file-input" accept="image/*" hidden>
           <div class="msg" id="source-error" role="alert" hidden></div>
         </section>

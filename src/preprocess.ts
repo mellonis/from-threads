@@ -10,6 +10,19 @@ import type { DarknessMap } from './types';
 
 export const MAP_SIZE = 256;
 
+/**
+ * Tone adjustments applied to the normalised darkness after the 1–99 % stretch
+ * and before the blur. Defaults (0 / 1 / 1) leave the map unchanged.
+ * - `brightness` −1..1: shifts darkness by `brightness * 0.5` (more ink at +).
+ * - `contrast` 0.5..2: scales darkness away from 0.5 (2 doubles the distance).
+ * - `gamma` 0.3..3: `d ** gamma` (< 1 lifts the midtones = more ink).
+ */
+export interface Tone {
+  brightness?: number;
+  contrast?: number;
+  gamma?: number;
+}
+
 /** Luminance weights (Rec. 709) applied to R, G, B in 0..255. */
 const LUM_R = 0.2126;
 const LUM_G = 0.7152;
@@ -94,15 +107,17 @@ function fillGaps(values: Float32Array, filled: Uint8Array, size: number): void 
  * The centre square of side `min(width, height)` is binned into `size × size`
  * accumulators, each holding the mean luminance of the source pixels that fall
  * in it. Bins are stretched by their 1–99 % luminance percentiles, inverted to
- * darkness (1 − stretched), then 3×3 box-blurred over the masked bins only.
- * A flat image (p99 − p1 < 2) yields an all-zero map. Pixels outside
- * {@link circleMask} get data 0 and mask 0; pixels inside get mask 1.
+ * darkness (1 − stretched), adjusted by `tone` in darkness space,
+ * then 3×3 box-blurred over the masked bins only.
+ * A flat image (p99 − p1 < 2) yields an all-zero map (before any tone).
+ * Pixels outside {@link circleMask} get data 0 and mask 0; pixels inside get mask 1.
  */
 export function darknessFromRgba(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
   size = MAP_SIZE,
+  tone?: Tone,
 ): DarknessMap {
   const mask = circleMask(size);
   const data = new Float32Array(size * size);
@@ -154,11 +169,22 @@ export function darknessFromRgba(
 
   fillGaps(lum, filled, size);
 
-  // Stretch then invert: darkness = 1 - clamp((lum - p1) / (p99 - p1), 0, 1).
+  // Stretch then invert: darkness = 1 - clamp((lum - p1) / (p99 - p1), 0, 1),
+  // then the tone: contrast/brightness around 0.5, then gamma.
+  const brightness = tone?.brightness ?? 0;
+  const contrast = tone?.contrast ?? 1;
+  const gamma = tone?.gamma ?? 1;
+  const toned = brightness !== 0 || contrast !== 1 || gamma !== 1;
   const dark = new Float32Array(size * size);
   for (let i = 0; i < dark.length; i++) {
     const t = (lum[i] - p1) / span;
-    dark[i] = 1 - (t < 0 ? 0 : t > 1 ? 1 : t);
+    let d = 1 - (t < 0 ? 0 : t > 1 ? 1 : t);
+    if (toned) {
+      d = 0.5 + (d - 0.5) * contrast + brightness * 0.5;
+      d = d < 0 ? 0 : d > 1 ? 1 : d;
+      d = d ** gamma;
+    }
+    dark[i] = d;
   }
 
   // 3×3 box blur, only over bins inside the mask; neighbours outside it skipped.

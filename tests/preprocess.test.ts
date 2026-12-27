@@ -60,6 +60,75 @@ describe('preprocess', () => {
     expect(m.data[128 * 256 + 200]).toBeLessThan(0.5);
   });
 
+  // A 256×256 four-band gradient: source luminance 0 / 48 / 144 / 192 in equal
+  // 64-column bands. p1 = 0, p99 = 192, so the stretched darkness is exactly
+  // 1 / 0.75 / 0.25 / 0 and blur leaves the interior columns of each band alone.
+  const bandX = [32, 96, 160, 224];
+  const bandDark = [1, 0.75, 0.25, 0];
+  function toneGradient(): Uint8ClampedArray {
+    return rgba(256, 256, (x) => (x < 64 ? 0 : x < 128 ? 48 : x < 192 ? 144 : 192));
+  }
+  const gradAt = (data: Float32Array, x: number) => data[128 * 256 + x];
+
+  it('tone fixture: the gradient stretches to 1 / 0.75 / 0.25 / 0', () => {
+    const m = darknessFromRgba(toneGradient(), 256, 256, 256);
+    for (let b = 0; b < 4; b++) expect(gradAt(m.data, bandX[b])).toBeCloseTo(bandDark[b], 6);
+  });
+
+  it('default tone (0 / 1 / 1) leaves the map unchanged', () => {
+    const img = rgba(64, 64, (x) => (x < 32 ? 0 : 255));
+    const plain = darknessFromRgba(img, 64, 64, 256);
+    const empty = darknessFromRgba(img, 64, 64, 256, {});
+    const explicit = darknessFromRgba(img, 64, 64, 256, { brightness: 0, contrast: 1, gamma: 1 });
+    expect(empty.data).toEqual(plain.data);
+    expect(explicit.data).toEqual(plain.data);
+  });
+
+  it('brightness +1 lifts darkness by 0.5 (clipped at 1); −1 lowers it by 0.5 (clipped at 0)', () => {
+    const up = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness: 1 });
+    const down = darknessFromRgba(toneGradient(), 256, 256, 256, { brightness: -1 });
+    for (let b = 0; b < 4; b++) {
+      expect(gradAt(up.data, bandX[b])).toBeCloseTo(Math.min(1, bandDark[b] + 0.5), 6);
+      expect(gradAt(down.data, bandX[b])).toBeCloseTo(Math.max(0, bandDark[b] - 0.5), 6);
+    }
+    // Every pixel inside the disc is lifted / lowered.
+    for (let i = 0; i < up.data.length; i++) {
+      if (!up.mask[i]) continue;
+      expect(up.data[i]).toBeGreaterThanOrEqual(0.5 - 1e-6);
+      expect(down.data[i]).toBeLessThanOrEqual(0.5 + 1e-6);
+    }
+  });
+
+  it('contrast widens around 0.5: 0.25 → 0 and 0.75 → 1 at 2; 0.125 / 0.875 at 1.5', () => {
+    const c2 = darknessFromRgba(toneGradient(), 256, 256, 256, { contrast: 2 });
+    expect(gradAt(c2.data, 160)).toBeCloseTo(0, 6); // 0.25 → 0
+    expect(gradAt(c2.data, 96)).toBeCloseTo(1, 6); //  0.75 → 1
+    expect(gradAt(c2.data, 32)).toBeCloseTo(1, 6); //  1 → 1
+    expect(gradAt(c2.data, 224)).toBeCloseTo(0, 6); // 0 → 0
+    const c15 = darknessFromRgba(toneGradient(), 256, 256, 256, { contrast: 1.5 });
+    expect(gradAt(c15.data, 160)).toBeCloseTo(0.125, 6);
+    expect(gradAt(c15.data, 96)).toBeCloseTo(0.875, 6);
+  });
+
+  it('gamma 0.5 lifts a 0.25 darkness to 0.5; gamma 2 deepens 0.75 to 0.5625', () => {
+    const g05 = darknessFromRgba(toneGradient(), 256, 256, 256, { gamma: 0.5 });
+    expect(gradAt(g05.data, 160)).toBeCloseTo(0.5, 6); // 0.25 ** 0.5
+    expect(gradAt(g05.data, 96)).toBeCloseTo(Math.sqrt(0.75), 6);
+    expect(gradAt(g05.data, 224)).toBeCloseTo(0, 6); // 0 ** 0.5 = 0
+    const g2 = darknessFromRgba(toneGradient(), 256, 256, 256, { gamma: 2 });
+    expect(gradAt(g2.data, 96)).toBeCloseTo(0.5625, 6); // 0.75 ** 2
+    expect(gradAt(g2.data, 160)).toBeCloseTo(0.0625, 6); // 0.25 ** 2
+  });
+
+  it('the flat-image guard runs before tone: a flat image stays all zero', () => {
+    for (const tone of [{ brightness: 1 }, { brightness: -1 }, { contrast: 2 }, { gamma: 0.5 }]) {
+      const m = darknessFromRgba(rgba(8, 8, () => 128), 8, 8, 256, tone);
+      let sum = 0;
+      for (let i = 0; i < m.data.length; i++) sum += m.data[i];
+      expect(sum).toBe(0);
+    }
+  });
+
   it('stretch survives a few outlier pixels', () => {
     // 10% black and 10% white on a mid-grey field still yields a full-range map
     const m = darknessFromRgba(rgba(40, 40, (x, y) => (x < 4 ? 0 : x >= 36 ? 255 : 128)), 40, 40);

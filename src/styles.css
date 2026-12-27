@@ -254,6 +254,19 @@ code {
   padding-top: 8px;
 }
 
+/* Tone group (R21): brightness / contrast / gamma under the source preview.
+   Same rows as the settings, set off from the preview by a rule. */
+
+.tone-group {
+  margin-top: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.tone-title {
+  margin: 6px 0 2px;
+}
+
 .ctl {
   display: flex;
   flex-wrap: wrap;

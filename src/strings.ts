@@ -91,6 +91,12 @@ export const T = {
   // Crop circle (R15): the area the artwork is generated from (the ring's aria-label)
   cropCircle: 'Crop area — drag to move, corner to resize',
 
+  // Tone (R21): the Source panel's tone group, under the preview, in both tabs
+  tone: 'Tone',
+  brightness: 'Brightness',
+  contrast: 'Contrast',
+  gamma: 'Gamma',
+
   // States
   solving: 'Solving…',
   refining: 'Refining…',

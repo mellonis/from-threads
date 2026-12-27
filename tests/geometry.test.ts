@@ -49,28 +49,46 @@ describe('geometry', () => {
     }
   });
 
-  it('coverage: offsets sized right, weights sum to 1, pixels stay inside the board', () => {
+  it('coverage: offsets sized right, each weight is a pixel sample count ≥ 1, pixels stay inside the board', () => {
     const cov = buildCoverage(256, 200);
     const n = pairCount(200);
     expect(cov.offsets.length).toBe(n + 1);
     expect(cov.offsets[n]).toBe(cov.pixels.length);
-    // indices stay below pairCount(200) = 19900
+    // widths stay below pairCount(200) = 19900
     for (const k of [0, 1, 5000, 10000, n - 1]) {
+      const start = cov.offsets[k];
+      const end = cov.offsets[k + 1];
+      const distinct = end - start;
+      expect(distinct).toBeGreaterThan(0);
       let sum = 0;
-      for (let e = cov.offsets[k]; e < cov.offsets[k + 1]; e++) {
-        sum += cov.weights[e];
+      for (let e = start; e < end; e++) {
+        const w = cov.weights[e];
+        expect(w).toBeGreaterThanOrEqual(1); // every entry is a pixel the chord hits
+        expect(Math.abs(w - Math.round(w))).toBeLessThan(1e-6); // a sample count, not a share
+        sum += w;
         expect(inside(cov.pixels[e], 256)).toBe(true);
       }
-      expect(sum).toBeCloseTo(1, 3);
+      // The weights are the chord's sample count, never fewer than one per pixel.
+      expect(sum).toBeGreaterThanOrEqual(distinct);
     }
   });
 
-  it('a diameter chord covers about size pixels', () => {
+  it('a diameter chord covers about size pixels, one sample each', () => {
     const cov = buildCoverage(256, 200);
     const k = pairIndex(0, 100, 200);
-    const distinct = cov.offsets[k + 1] - cov.offsets[k];
+    const start = cov.offsets[k];
+    const end = cov.offsets[k + 1];
+    const distinct = end - start;
     expect(distinct).toBeGreaterThan(240);
     expect(distinct).toBeLessThan(300);
+    let sum = 0;
+    for (let e = start; e < end; e++) {
+      sum += cov.weights[e];
+      expect(cov.weights[e]).toBeCloseTo(1, 6); // the vertical diameter: every pixel hit once
+    }
+    // Sum of weights = the chord's samples landing in the disc: 1.0–1.05× the distinct count.
+    expect(sum).toBeGreaterThanOrEqual(distinct);
+    expect(sum).toBeLessThanOrEqual(1.05 * distinct);
   });
 
   it('builds coverage at the extremes (N = 12 and N = 400)', () => {

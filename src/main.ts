@@ -15,7 +15,7 @@ import { ICONS } from './icons';
 import { captureFrame, centreCrop, clampCrop, decodeFile, decodeSize } from './image';
 import type { CropRect, RgbaImage } from './image';
 import { withDpi } from './png';
-import { darknessFromRgba } from './preprocess';
+import { MAP_SIZE, darknessFromRgba } from './preprocess';
 import { drawArtwork, drawReplayFrame, exportPixelSize, replayIndex } from './render';
 import type { ArtworkSpec } from './render';
 import { pinNumber, sequenceLine, sequenceText } from './sequence';
@@ -69,6 +69,8 @@ const settings = {
   ghost: true, // Source ghost: draw the picture the sequence came from under the threads (R14; on by default, R18)
   crop: null as CropRect | null, // R15: the live camera's crop square; null = the centre square
   photoCrop: null as CropRect | null, // R15: the chosen photo's crop square; null = the centre square
+  // R21: tone applied to the darkness map after the 1–99 % stretch (defaults leave it unchanged)
+  tone: { brightness: 0, contrast: 1, gamma: 1 },
 };
 
 const state = {
@@ -79,6 +81,12 @@ const state = {
   photoDarkness: null as DarknessMap | null,
   /** The chosen photo's pixels, so the Source ghost matches a restored photo solve (R14). */
   photoSource: null as RgbaImage | null,
+  /**
+   * R21: the source pixels the current darkness map was derived from — the
+   * latest captured frame (live / frozen) or the decoded crop square (photo) —
+   * so a tone change can re-derive the map without a new capture.
+   */
+  lastSource: null as RgbaImage | null,
   /** The chosen photo's file and its decoded size (≤ 1024): the crop ring's frame (R15). */
   photoFile: null as File | null,
   photoSize: null as { width: number; height: number } | null,
@@ -183,6 +191,12 @@ const boardColourInput = byId<HTMLInputElement>('board-colour');
 const boardHex = byId<HTMLElement>('board-hex');
 const densityRange = byId<HTMLInputElement>('density-range');
 const densityVal = byId<HTMLElement>('density-val');
+const brightnessRange = byId<HTMLInputElement>('brightness-range');
+const brightnessVal = byId<HTMLElement>('brightness-val');
+const contrastRange = byId<HTMLInputElement>('contrast-range');
+const contrastVal = byId<HTMLElement>('contrast-val');
+const gammaRange = byId<HTMLInputElement>('gamma-range');
+const gammaVal = byId<HTMLElement>('gamma-val');
 const overlayToggle = byId<HTMLInputElement>('overlay-toggle');
 const overlayState = byId<HTMLSpanElement>('overlay-state');
 const mirrorToggle = byId<HTMLInputElement>('mirror-toggle');
@@ -1032,7 +1046,8 @@ function liveStep(force = false): void {
     scheduleLiveRetry();
     return;
   }
-  state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+  state.lastSource = img;
+  state.darkness = darknessFromRgba(img.rgba, img.width, img.height, MAP_SIZE, settings.tone);
   liveBusy = true;
   client.solve(
     state.darkness,
@@ -1106,8 +1121,13 @@ function leaveCameraTab(): void {
   state.solver = 'greedy';
   syncSolverRadios();
   if (state.photoDarkness) {
-    // Back to the chosen photo: its darkness map is still there, solve it again.
-    state.darkness = state.photoDarkness;
+    // Back to the chosen photo: its darkness map is still there, re-derived
+    // with the current tone (R21), and solved again.
+    state.darkness = state.photoSource
+      ? darknessFromRgba(state.photoSource.rgba, state.photoSource.width, state.photoSource.height, MAP_SIZE, settings.tone)
+      : state.photoDarkness;
+    state.photoDarkness = state.darkness;
+    state.lastSource = state.photoSource;
     setGhostSource(state.photoSource); // R14: the ghost is the photo, not the last camera frame
     state.phase = 'photo';
     state.sequence = [];
@@ -1119,6 +1139,7 @@ function leaveCameraTab(): void {
     return;
   }
   state.darkness = null;
+  state.lastSource = null;
   state.phase = 'empty';
   state.sequence = [];
   updateCameraUi();
@@ -1446,6 +1467,8 @@ function applySettingsToInputs(): void {
   densityRange.setAttribute('aria-valuetext', `${settings.density}%`);
   densityVal.textContent = `${settings.density}%`;
 
+  syncToneInputs(); // R21
+
   overlayToggle.checked = settings.overlay;
   overlayState.textContent = settings.overlay ? T.overlayOn : T.overlayOff;
   mirrorToggle.checked = settings.mirror;
@@ -1520,6 +1543,77 @@ function setDensity(next: number): void {
   densityVal.textContent = `${value}%`;
   updateOutputs();
   reschedule();
+}
+
+// ── Tone (R21) ─────────────────────────────────────────────────────────────
+//
+// Brightness (−100..100 → −1..1), contrast (50..200 % → 0.5..2) and gamma
+// (50..200 % → 0.5..2) adjust the darkness map after its 1–99 % stretch. They
+// live in the Source panel, under the preview, in both tabs. A change re-derives
+// the map from the last source pixels and solves again after the same beat as
+// the other settings; live mode takes a fresh frame with the new tone.
+
+type ToneKey = 'brightness' | 'contrast' | 'gamma';
+
+let toneTimer: number | undefined;
+
+function cancelToneSolve(): void {
+  if (toneTimer !== undefined) {
+    window.clearTimeout(toneTimer);
+    toneTimer = undefined;
+  }
+}
+
+/** Write the tone sliders and their readouts from `settings.tone`. */
+function syncToneInputs(): void {
+  const b = Math.round(settings.tone.brightness * 100);
+  const c = Math.round(settings.tone.contrast * 100);
+  const g = Math.round(settings.tone.gamma * 100);
+  brightnessRange.value = String(b);
+  brightnessVal.textContent = String(b);
+  contrastRange.value = String(c);
+  contrastRange.setAttribute('aria-valuetext', `${c}%`);
+  contrastVal.textContent = `${c}%`;
+  gammaRange.value = String(g);
+  gammaRange.setAttribute('aria-valuetext', `${g}%`);
+  gammaVal.textContent = `${g}%`;
+}
+
+/** After the settings beat: re-derive darkness from the last source with the new tone and re-solve. */
+function scheduleToneSolve(): void {
+  if (toneTimer !== undefined) window.clearTimeout(toneTimer);
+  toneTimer = window.setTimeout(() => {
+    toneTimer = undefined;
+    if (state.phase === 'live') {
+      // Live: the next frame is captured with the new tone anyway — take it now.
+      liveStep(true);
+      return;
+    }
+    const src = state.lastSource;
+    if (!src || (state.phase !== 'photo' && state.phase !== 'frozen')) return;
+    state.darkness = darknessFromRgba(src.rgba, src.width, src.height, MAP_SIZE, settings.tone);
+    if (state.phase === 'photo') state.photoDarkness = state.darkness;
+    // A settings change returns to Greedy (as for pins / density).
+    state.solver = 'greedy';
+    syncSolverRadios();
+    clearError();
+    startSolve();
+  }, RESOLVE_DELAY_MS);
+}
+
+/** R21: one tone slider moved — store it (UI 100 % = 1), show it, re-solve. */
+function setTone(key: ToneKey, value: number): void {
+  const min = key === 'brightness' ? -100 : 50;
+  const max = key === 'brightness' ? 100 : 200;
+  const cur = Math.round(settings.tone[key] * 100);
+  const v = Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : cur;
+  settings.tone[key] = v / 100;
+  if (v === cur) {
+    syncToneInputs();
+    return;
+  }
+  syncToneInputs();
+  scheduleToneSolve();
 }
 
 function setUnit(unit: Unit): void {
@@ -1628,7 +1722,8 @@ async function applyPhotoCrop(): Promise<void> {
     return;
   }
   if (state.photoFile !== file || state.phase !== 'photo') return; // another photo, or the camera, took over
-  state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+  state.lastSource = img;
+  state.darkness = darknessFromRgba(img.rgba, img.width, img.height, MAP_SIZE, settings.tone);
   state.photoDarkness = state.darkness;
   state.photoSource = img;
   setGhostSource(img); // R14: the ghost is the crop square the sequence came from
@@ -1645,6 +1740,7 @@ async function applyPhotoCrop(): Promise<void> {
 async function loadPhoto(file: File): Promise<void> {
   clearError();
   cancelPendingSolve();
+  cancelToneSolve();
   cancelPhotoCrop();
   cancelLive();
   stopCamera();
@@ -1667,7 +1763,8 @@ async function loadPhoto(file: File): Promise<void> {
     // centre square of a new photo.
     const img = await decodeFile(file, 1024, centreCrop(decoded.width, decoded.height));
     if (state.photoFile !== file) return; // another photo was chosen while decoding
-    state.darkness = darknessFromRgba(img.rgba, img.width, img.height);
+    state.lastSource = img;
+    state.darkness = darknessFromRgba(img.rgba, img.width, img.height, MAP_SIZE, settings.tone);
     state.photoDarkness = state.darkness;
     state.photoSource = img;
     setGhostSource(img); // R14: the ghost is the crop square of the decoded photo
@@ -1726,6 +1823,11 @@ boardColourInput.addEventListener('input', () => {
 });
 
 densityRange.addEventListener('input', () => setDensity(Number(densityRange.value)));
+
+// Tone (R21): Source panel sliders, under the preview, in both tabs
+brightnessRange.addEventListener('input', () => setTone('brightness', Number(brightnessRange.value)));
+contrastRange.addEventListener('input', () => setTone('contrast', Number(contrastRange.value)));
+gammaRange.addEventListener('input', () => setTone('gamma', Number(gammaRange.value)));
 
 overlayToggle.addEventListener('change', () => {
   settings.overlay = overlayToggle.checked;

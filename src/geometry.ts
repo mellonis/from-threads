@@ -3,8 +3,9 @@
  *
  * Pins sit on the unit circle, pin 0 at 12 o'clock, numbered clockwise.
  * A chord is an unordered pair of distinct pins; its sample points are the
- * pixels it passes through on a `size × size` map, weighted so each chord
- * sums to 1.
+ * pixels it passes through on a `size × size` map, each weighted by how many
+ * of the chord's samples land on it (~1 per crossed pixel — per-pixel ink, so
+ * a long chord deposits as much on every pixel it crosses as a short one).
  */
 
 export interface ChordCoverage {
@@ -12,7 +13,7 @@ export interface ChordCoverage {
   size: number;
   offsets: Uint32Array;   // length pairCount(pins) + 1
   pixels: Uint16Array;    // pixel index y*size + x
-  weights: Float32Array;  // per entry; one chord's weights sum to 1
+  weights: Float32Array;  // per entry; the chord's sample count at that pixel (≥ 1)
 }
 
 /** Position of a pin on the unit circle: pin 0 at (0, -1) (12 o'clock), clockwise. */
@@ -58,10 +59,12 @@ function toMap(v: number, size: number): number {
  *
  * Each chord between the two pin positions mapped into the map
  * (`px = (x + 1) / 2 * size`, clamped to `0..size-1`) is sampled at
- * `steps = max(ceil(dist), 1)` interior points, each adding `1 / (steps + 1)`
- * to its pixel. Samples whose pixel centre falls outside the disc by more than
+ * `steps = max(ceil(dist), 1)` interior points, each counting 1 on the pixel it
+ * lands in. Samples whose pixel centre falls outside the disc by more than
  * 1 px are skipped. A chord's pixels are written in ascending pixel order with
- * weights normalised to sum to 1. Deterministic: no randomness, no time.
+ * `weights[e]` = the chord's sample count at that pixel (≥ 1; a pixel hit
+ * twice on one chord weighs 2, which is the area it got). Deterministic: no
+ * randomness, no time.
  */
 export function buildCoverage(size: number, pins: number): ChordCoverage {
   const count = pairCount(pins);
@@ -97,7 +100,6 @@ export function buildCoverage(size: number, pins: number): ChordCoverage {
       const x0 = pinX[a], y0 = pinY[a];
       const dx = pinX[b] - x0, dy = pinY[b] - y0;
       const steps = Math.max(Math.ceil(Math.sqrt(dx * dx + dy * dy)), 1);
-      const per = 1 / (steps + 1);
 
       let touchedCount = 0;
       for (let s = 1; s <= steps; s++) {
@@ -110,14 +112,11 @@ export function buildCoverage(size: number, pins: number): ChordCoverage {
         if (cx * cx + cy * cy > discLimit) continue;
         const idx = iy * size + ix;
         if (scratch[idx] === 0) touched[touchedCount++] = idx;
-        scratch[idx] += per;
+        scratch[idx] += 1;
       }
 
       const used = touched.subarray(0, touchedCount);
       used.sort();
-
-      let sum = 0;
-      for (let i = 0; i < touchedCount; i++) sum += scratch[used[i]];
 
       if (w + touchedCount > capacity) {
         while (w + touchedCount > capacity) capacity *= 2;
@@ -132,7 +131,7 @@ export function buildCoverage(size: number, pins: number): ChordCoverage {
       for (let i = 0; i < touchedCount; i++) {
         const idx = used[i];
         pixels[w] = idx;
-        weights[w] = scratch[idx] / sum;
+        weights[w] = scratch[idx];
         scratch[idx] = 0;
         w++;
       }

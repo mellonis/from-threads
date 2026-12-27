@@ -18,8 +18,12 @@ import type { ChordCoverage } from './geometry';
 /** Windings per pin at 100 % density. */
 export const K = 2;
 
-/** Darkness added along a chord in total (sum over its pixels); the tuning knob. */
-export const INK = 12;
+/**
+ * Darkness added per crossed pixel per chord (each pixel's weight is ~1); the
+ * tuning knob. Per-pixel ink, so a long chord darkens every pixel it passes as
+ * much as a short one does, and a pixel takes two crossings to saturate.
+ */
+export const INK = 0.5;
 
 /** Score penalty per chord already touching a pin. */
 export const PIN_PENALTY = 0.02;
