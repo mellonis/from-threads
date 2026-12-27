@@ -1,11 +1,14 @@
 /**
- * Greedy string-art solver: how many windings a board gets, which chords to
- * lay, and what the laid path amounts to.
+ * String-art solver: how many windings a board gets, which chords to lay, and
+ * what the laid path amounts to.
  *
  * The greedy walk keeps a residual error map (target darkness minus what the
  * chords laid so far have added to each pixel), picks at each step the chord
  * with the largest residual error along it, and stops when that best score is
  * no better than zero or the winding budget is spent.
+ *
+ * The refine pass then anneals the resulting pin path with 2-opt moves that
+ * reverse a stretch of the path, keeping it a single unbroken walk.
  */
 
 import type { DarknessMap } from './types';
@@ -178,6 +181,193 @@ export function greedy(
 ): number[] {
   const cov = coverage ?? buildCoverage(darkness.size, pins);
   const gen = greedyGen(darkness, pins, density, cov);
+  let r = gen.next();
+  while (!r.done) r = gen.next();
+  return r.value;
+}
+
+/** Default number of annealing iterations for `refineGen` / `refine`. */
+export const REFINE_ITERATIONS = 20000;
+
+/** Annealing start temperature, in units of the residual SSE. */
+const REFINE_T0 = 0.02;
+
+/** How often `refineGen` reports progress, in iterations. */
+const REFINE_PROGRESS_EVERY = 100;
+
+/** mulberry32, seeded: a small deterministic PRNG returning floats in [0, 1). */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Refine solver as a generator: anneals a pin path in place with 2-opt moves,
+ * yielding progress every 100 iterations and returning the best path seen.
+ *
+ * The residual error map starts as the target with every chord of `sequence`
+ * laid on it. A move picks cut positions `i` in `1..len-3` and `j` in
+ * `i+1..len-2` and reverses `seq[i..j]`, which touches only the two boundary
+ * chords `(a, b) = (seq[i-1], seq[i])` and `(c, d) = (seq[j], seq[j+1])`:
+ * they become `(a, c)` and `(b, d)`. Moves that would repeat a pin at either
+ * join are rejected without any delta work. The SSE change is accumulated as
+ * the four updates are applied; a move is kept if it lowers the SSE, or with
+ * probability `exp(-Δ / T)` under linear cooling from `0.02` toward zero, and
+ * a rejected move is undone from the saved old errors, exactly.
+ *
+ * `sequence` shorter than 4 (no interior cut to make) is returned unchanged.
+ * Deterministic for a given `seed` and `iterations`.
+ */
+export function* refineGen(
+  sequence: number[],
+  darkness: DarknessMap,
+  pins: number,
+  seed: number,
+  iterations: number = REFINE_ITERATIONS,
+): Generator<Progress, number[], void> {
+  if (sequence.length < 4) return sequence.slice();
+
+  const { offsets, pixels, weights } = buildCoverage(darkness.size, pins);
+  const error = Float32Array.from(darkness.data);
+  const n = sequence.length;
+
+  // Lay the input path: that residual is the starting point.
+  for (let k = 0; k + 1 < n; k++) {
+    const pair = pairIndex(sequence[k], sequence[k + 1], pins);
+    const end = offsets[pair + 1];
+    for (let e = offsets[pair]; e < end; e++) {
+      error[pixels[e]] -= INK * weights[e];
+    }
+  }
+  let sse = 0;
+  for (let p = 0; p < error.length; p++) sse += error[p] * error[p];
+
+  let seq = sequence.slice();
+  let best = sse;
+  let bestSeq = seq.slice();
+
+  const rand = mulberry32(seed);
+
+  // Undo scratch: the old error of every pixel a move writes, in write order.
+  let saveCap = 1024;
+  let savePixels = new Int32Array(saveCap);
+  let saveValues = new Float32Array(saveCap);
+  let saveCount = 0;
+
+  let delta = 0;
+
+  /** Record a pixel's current error so a rejected move can be undone exactly. */
+  const remember = (p: number): void => {
+    if (saveCount === saveCap) {
+      saveCap *= 2;
+      const grownPixels = new Int32Array(saveCap);
+      grownPixels.set(savePixels);
+      savePixels = grownPixels;
+      const grownValues = new Float32Array(saveCap);
+      grownValues.set(saveValues);
+      saveValues = grownValues;
+    }
+    savePixels[saveCount] = p;
+    saveValues[saveCount] = error[p];
+    saveCount++;
+  };
+
+  /** Move the residual along chord {x, y}: sign +1 removes it, -1 lays it. */
+  const shift = (x: number, y: number, sign: number): void => {
+    const pair = pairIndex(x, y, pins);
+    const end = offsets[pair + 1];
+    for (let e = offsets[pair]; e < end; e++) {
+      const p = pixels[e];
+      remember(p);
+      const before = error[p];
+      const after = before + sign * INK * weights[e];
+      delta += after * after - before * before;
+      error[p] = after;
+    }
+  };
+
+  for (let it = 0; it < iterations; it++) {
+    // Two cut positions: i in 1..n-3, j in i+1..n-2.
+    const i = 1 + Math.floor(rand() * (n - 3));
+    const j = i + 1 + Math.floor(rand() * (n - 2 - i));
+
+    const cand = seq.slice();
+    for (let lo = i, hi = j; lo < hi; lo++, hi--) {
+      const t = cand[lo];
+      cand[lo] = cand[hi];
+      cand[hi] = t;
+    }
+
+    // Reject moves that would repeat a pin at or beside either join. Inside
+    // the reversed stretch adjacency is only mirrored, so it stays valid.
+    let ok = true;
+    const leftHi = Math.min(n - 1, i + 1);
+    for (let k = Math.max(0, i - 2); k <= leftHi; k++) {
+      if (k >= 1 && cand[k] === cand[k - 1]) { ok = false; break; }
+      if (k >= 2 && cand[k] === cand[k - 2]) { ok = false; break; }
+    }
+    if (ok) {
+      const rightHi = Math.min(n - 1, j + 2);
+      for (let k = Math.max(0, j - 1); k <= rightHi; k++) {
+        if (k >= 1 && cand[k] === cand[k - 1]) { ok = false; break; }
+        if (k >= 2 && cand[k] === cand[k - 2]) { ok = false; break; }
+      }
+    }
+
+    if (ok) {
+      delta = 0;
+      saveCount = 0;
+      const a = seq[i - 1];
+      const b = seq[i];
+      const c = seq[j];
+      const d = seq[j + 1];
+      shift(a, b, +1); // unlay (a, b)
+      shift(c, d, +1); // unlay (c, d)
+      shift(a, c, -1); // lay (a, c)
+      shift(b, d, -1); // lay (b, d)
+
+      // Linear cooling: 0.02 at the first iteration, toward 0 at the last.
+      const T = REFINE_T0 * (1 - it / iterations);
+      const accept = delta < 0 || (T > 0 && rand() < Math.exp(-delta / T));
+
+      if (accept) {
+        sse += delta;
+        seq = cand;
+        if (sse < best) {
+          best = sse;
+          bestSeq = seq.slice();
+        }
+      } else {
+        // Undo in reverse write order: exact restore of every touched pixel.
+        for (let t = saveCount - 1; t >= 0; t--) {
+          error[savePixels[t]] = saveValues[t];
+        }
+      }
+    }
+
+    if ((it + 1) % REFINE_PROGRESS_EVERY === 0) {
+      yield { done: it + 1, total: iterations };
+    }
+  }
+
+  return bestSeq;
+}
+
+/** The refined path; runs `refineGen` to completion and returns the best path. */
+export function refine(
+  sequence: number[],
+  darkness: DarknessMap,
+  pins: number,
+  seed: number,
+  iterations: number = REFINE_ITERATIONS,
+): number[] {
+  const gen = refineGen(sequence, darkness, pins, seed, iterations);
   let r = gen.next();
   while (!r.done) r = gen.next();
   return r.value;
