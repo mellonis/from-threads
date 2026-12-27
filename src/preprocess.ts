@@ -1,0 +1,188 @@
+/**
+ * Preprocess: RGBA pixels → a `size × size` darkness map.
+ *
+ * Darkness is 1 for the darkest part of the picture and 0 for the lightest,
+ * stretched across the picture's own 1–99 % luminance range so a low-contrast
+ * photo still spans the full scale. Only the board's disc is kept.
+ */
+
+import type { DarknessMap } from './types';
+
+export const MAP_SIZE = 256;
+
+/** Luminance weights (Rec. 709) applied to R, G, B in 0..255. */
+const LUM_R = 0.2126;
+const LUM_G = 0.7152;
+const LUM_B = 0.0722;
+
+/** Percentile bounds of the stretch. */
+const LOW_PERCENTILE = 0.01;
+const HIGH_PERCENTILE = 0.99;
+
+/** Below this luminance range the image is flat: no stretch is possible. */
+const FLAT_SPAN = 2;
+
+/**
+ * 1 inside the disc centred at ((size - 1) / 2, (size - 1) / 2) with radius
+ * size / 2, measuring pixel centres; 0 outside.
+ */
+export function circleMask(size: number): Uint8Array {
+  const mask = new Uint8Array(size * size);
+  const c = (size - 1) / 2;
+  const r2 = (size / 2) ** 2;
+  for (let y = 0; y < size; y++) {
+    const dy = y - c;
+    for (let x = 0; x < size; x++) {
+      const dx = x - c;
+      if (dx * dx + dy * dy <= r2) mask[y * size + x] = 1;
+    }
+  }
+  return mask;
+}
+
+/** Smallest value whose cumulative histogram count reaches `fraction` of `total`. */
+function percentile(hist: Uint32Array, total: number, fraction: number): number {
+  const target = fraction * total;
+  let cum = 0;
+  for (let v = 0; v < hist.length; v++) {
+    cum += hist[v];
+    if (cum >= target) return v;
+  }
+  return hist.length - 1;
+}
+
+/**
+ * Fill cells that received no source pixel (up-scaling a source smaller than the
+ * map) from the nearest filled cell before them in the same row, then the same
+ * down the columns. `filled` is 1 for a real sample, 2 for a filled-in one.
+ */
+function fillGaps(values: Float32Array, filled: Uint8Array, size: number): void {
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    let have = false;
+    let last = 0;
+    for (let x = 0; x < size; x++) {
+      const i = row + x;
+      if (filled[i]) {
+        last = values[i];
+        have = true;
+      } else if (have) {
+        values[i] = last;
+        filled[i] = 2;
+      }
+    }
+  }
+  for (let x = 0; x < size; x++) {
+    let have = false;
+    let last = 0;
+    for (let y = 0; y < size; y++) {
+      const i = y * size + x;
+      if (filled[i]) {
+        last = values[i];
+        have = true;
+      } else if (have) {
+        values[i] = last;
+        filled[i] = 2;
+      }
+    }
+  }
+}
+
+/**
+ * Darkness map of an RGBA image, `size × size`, in the range 0..1.
+ *
+ * The centre square of side `min(width, height)` is binned into `size × size`
+ * accumulators, each holding the mean luminance of the source pixels that fall
+ * in it. Bins are stretched by their 1–99 % luminance percentiles, inverted to
+ * darkness (1 − stretched), then 3×3 box-blurred over the masked bins only.
+ * A flat image (p99 − p1 < 2) yields an all-zero map. Pixels outside
+ * {@link circleMask} get data 0 and mask 0; pixels inside get mask 1.
+ */
+export function darknessFromRgba(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  size = MAP_SIZE,
+): DarknessMap {
+  const mask = circleMask(size);
+  const data = new Float32Array(size * size);
+  if (width <= 0 || height <= 0) return { size, data, mask };
+
+  // Centre square crop, binned into size × size accumulators.
+  const s = Math.min(width, height);
+  const x0 = Math.floor((width - s) / 2);
+  const y0 = Math.floor((height - s) / 2);
+  const scale = size / s;
+
+  const lumSum = new Float64Array(size * size);
+  const count = new Uint32Array(size * size);
+  const lastBin = size - 1;
+
+  for (let y = 0; y < s; y++) {
+    const gy = Math.min(lastBin, Math.floor(y * scale));
+    const binRow = gy * size;
+    const srcRow = (y + y0) * width;
+    for (let x = 0; x < s; x++) {
+      const p = (srcRow + x + x0) * 4;
+      const lum = LUM_R * rgba[p] + LUM_G * rgba[p + 1] + LUM_B * rgba[p + 2];
+      const gx = Math.min(lastBin, Math.floor(x * scale));
+      const b = binRow + gx;
+      lumSum[b] += lum;
+      count[b]++;
+    }
+  }
+
+  // Per-bin mean luminance; 1–99 % histogram over the bins that got pixels.
+  const lum = new Float32Array(size * size);
+  const filled = new Uint8Array(size * size);
+  const hist = new Uint32Array(256);
+  let total = 0;
+  for (let i = 0; i < lum.length; i++) {
+    if (count[i] === 0) continue;
+    const mean = lumSum[i] / count[i];
+    lum[i] = mean;
+    filled[i] = 1;
+    hist[Math.min(255, Math.max(0, Math.round(mean)))]++;
+    total++;
+  }
+  if (total === 0) return { size, data, mask };
+
+  const p1 = percentile(hist, total, LOW_PERCENTILE);
+  const p99 = percentile(hist, total, HIGH_PERCENTILE);
+  const span = p99 - p1;
+  if (span < FLAT_SPAN) return { size, data, mask };
+
+  fillGaps(lum, filled, size);
+
+  // Stretch then invert: darkness = 1 - clamp((lum - p1) / (p99 - p1), 0, 1).
+  const dark = new Float32Array(size * size);
+  for (let i = 0; i < dark.length; i++) {
+    const t = (lum[i] - p1) / span;
+    dark[i] = 1 - (t < 0 ? 0 : t > 1 ? 1 : t);
+  }
+
+  // 3×3 box blur, only over bins inside the mask; neighbours outside it skipped.
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = y * size + x;
+      if (!mask[i]) continue;
+      let sum = 0;
+      let n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= size) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= size) continue;
+          const j = yy * size + xx;
+          if (!mask[j]) continue;
+          sum += dark[j];
+          n++;
+        }
+      }
+      data[i] = sum / n;
+    }
+  }
+
+  return { size, data, mask };
+}
